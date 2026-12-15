@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>リハビリ支援コントローラー（デュアルモード）</title>
+    <!--
+      ===============================================================
+       wrist_rehab_dualmode.html
+       「単純反復モード」と「アシストモード」をBLEで切り替える新規WEBアプリ。
+       対応ファーム：firmware/PMX_DualMode_BLE/PMX_DualMode_BLE.ino
+
+       BLEプロトコル（ファームと必ず一致させること）：
+         byte[0] = モード： 0x01=単純反復 / 0x02=アシスト / 0x00=停止(IDLE)
+           0x01: [palmarPower, dorsalPower, offset, t1, a1abs, t2, a2abs]  計8B
+           0x02: [dorsiEnd(+), palmarEnd(-), passivePower%]                計4B
+           0x00: なし                                                      計1B
+         ※ a1abs/a2abs は中心オフセット基準の絶対角度（掌屈=負, 背屈=正）。
+            現行アプリ wrist_rehab.html の7バイト仕様に先頭モードバイトを足したもの。
+      ===============================================================
+    -->
+    <style>
+        body { font-family: "Helvetica Neue", Arial, sans-serif; padding: 20px; max-width: 600px; margin: 0 auto; background-color: #f4f7f6; color: #333; }
+        h2 { text-align: center; color: #444; margin-bottom: 20px; }
+
+        /* カードデザイン共通 */
+        .card {
+            background: white;
+            padding: 20px;
+            margin-bottom: 20px;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.05);
+        }
+        .card h3 { margin-top: 0; font-size: 1.2em; border-bottom: 1px solid #eee; padding-bottom: 10px; margin-bottom: 15px; }
+
+        /* 中心位置カード（オレンジ） */
+        .card.offset  { border-left: 5px solid #fd7e14; padding: 12px 16px; }
+        .card.offset .offset-heading {
+            margin: 0 0 12px 0;
+            font-size: 1.1em; font-weight: bold; color: #444;
+            border-bottom: 1px solid #eee; padding-bottom: 10px;
+        }
+        .offset-row   { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .offset-title { font-weight: bold; font-size: 0.95em; color: #555; white-space: nowrap; }
+        .offset-inputs { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+        .offset-inputs input[type="number"] { width: 70px; padding: 7px 8px; font-size: 15px; }
+        .offset-inputs select { padding: 7px 8px; font-size: 15px; width: auto; }
+        .offset-inputs .unit-inline { font-size: 0.85em; color: #888; }
+        .offset-inputs .dir-label   { font-size: 0.95em; color: #666; font-weight: bold; white-space: nowrap; }
+        .offset-inputs .input-subgroup { display: flex; align-items: center; gap: 8px; }
+        .card.offset .feedback { margin-top: 8px; padding: 5px 10px; font-size: 0.85em; }
+
+        /* 掌屈カード（青）・背屈カード（緑）・アシストカード（紫） */
+        .card.palmar  { border-left: 5px solid #007bff; }
+        .card.dorsal  { border-left: 5px solid #28a745; }
+        .card.assist  { border-left: 5px solid #6f42c1; }
+
+        /* 入力エリアのレイアウト */
+        .input-row { display: flex; justify-content: space-between; gap: 15px; }
+        .input-group { flex: 1; }
+
+        label { display: block; font-weight: bold; margin-bottom: 5px; font-size: 0.9em; color: #666; }
+        input[type="number"] {
+            width: 100%; padding: 10px; font-size: 16px;
+            border: 1px solid #ddd; border-radius: 4px; box-sizing: border-box;
+        }
+        input[type="number"]:disabled { background: #f0f0f0; color: #aaa; }
+        select {
+            width: 100%; padding: 10px; font-size: 16px;
+            border: 1px solid #ddd; border-radius: 4px; box-sizing: border-box;
+            background: white; cursor: pointer;
+        }
+        span.unit { font-size: 0.8em; color: #888; float: right; margin-top: -25px; margin-right: 10px; position: relative; z-index: 10; }
+
+        /* パワースライダー */
+        .power-group { margin-top: 15px; }
+        .power-group label { display: block; font-weight: bold; font-size: 0.9em; color: #666; margin-bottom: 4px; }
+        input[type="range"] { width: 100%; margin-top: 4px; cursor: pointer; }
+        .card.palmar input[type="range"] { accent-color: #007bff; }
+        .card.dorsal input[type="range"] { accent-color: #28a745; }
+        .card.assist input[type="range"] { accent-color: #6f42c1; }
+        .power-value { font-size: 1.1em; font-weight: bold; }
+        .card.palmar .power-value { color: #007bff; }
+        .card.dorsal .power-value { color: #28a745; }
+        .card.assist .power-value { color: #6f42c1; }
+
+        /* 絶対位置フィードバック表示 */
+        .feedback {
+            margin-top: 12px; padding: 7px 12px;
+            border-radius: 4px; font-size: 0.9em; font-weight: bold;
+            background: #f8f9fa; color: #666;
+            transition: background 0.2s, color 0.2s;
+        }
+        .feedback.ok   { background: #d4edda; color: #155724; }
+        .feedback.warn { background: #f8d7da; color: #721c24; }
+
+        /* ===== モード切替（セグメントトグル） ===== */
+        .mode-select { padding: 16px 20px; }
+        .mode-select .mode-heading { font-size: 1.0em; font-weight: bold; color: #444; margin: 0 0 10px 0; }
+        .mode-toggle { display: flex; gap: 0; border-radius: 50px; overflow: hidden; border: 2px solid #ced4da; }
+        .mode-toggle input[type="radio"] { display: none; }
+        .mode-toggle label {
+            flex: 1; text-align: center; margin: 0; padding: 12px 8px;
+            font-size: 1.0em; font-weight: bold; color: #666; cursor: pointer;
+            background: #fff; transition: background 0.2s, color 0.2s; user-select: none;
+        }
+        .mode-toggle label:first-of-type { border-right: 2px solid #ced4da; }
+        .mode-toggle input#modeSimple:checked + label { background: #007bff; color: #fff; }
+        .mode-toggle input#modeAssist:checked + label { background: #6f42c1; color: #fff; }
+
+        .hidden { display: none; }
+
+        /* ボタン */
+        button {
+            width: 100%; padding: 15px; font-size: 18px; font-weight: bold;
+            cursor: pointer; background-color: #007bff; color: white;
+            border: none; border-radius: 50px; transition: background 0.3s;
+            box-shadow: 0 4px 6px rgba(0,123,255,0.2);
+        }
+        button:disabled { background-color: #ccc; cursor: not-allowed; box-shadow: none; }
+        button#sendBtn.assist-send { background-color: #6f42c1; box-shadow: 0 4px 6px rgba(111,66,193,0.25); }
+        button#sendBtn.assist-send:hover:not(:disabled) { background-color: #59369c; }
+        button#sendBtn:hover:not(:disabled) { background-color: #0056b3; transform: translateY(-1px); }
+
+        /* 停止ボタン */
+        button#stopBtn {
+            margin-top: 12px; background-color: #fff; color: #dc3545;
+            border: 2px solid #dc3545; box-shadow: none; font-size: 16px; padding: 12px;
+        }
+        button#stopBtn:hover:not(:disabled) { background-color: #dc3545; color: #fff; }
+        button#stopBtn:disabled { background-color: #fff; color: #ccc; border-color: #ccc; }
+
+        button#connectBtn { background-color: #6c757d; margin-bottom: 20px; font-size: 16px; padding: 10px; }
+
+        /* ログエリア */
+        .log-label { font-weight: bold; font-size: 0.85em; color: #888; margin-top: 24px; margin-bottom: 6px; }
+        .log { background: white; border: 1px solid #ddd; border-radius: 8px; padding: 8px 10px; height: 130px; overflow-y: scroll; box-shadow: 0 2px 4px rgba(0,0,0,0.04); }
+        .log-entry { display: flex; align-items: flex-start; gap: 8px; padding: 5px 4px; border-bottom: 1px solid #f5f5f5; font-size: 0.88em; }
+        .log-entry:last-child { border-bottom: none; }
+        .log-time { color: #bbb; font-size: 0.82em; flex-shrink: 0; padding-top: 1px; }
+        .log-text { color: #444; }
+        .log-entry.success .log-text { color: #28a745; font-weight: bold; }
+        .log-entry.error   .log-text { color: #dc3545; font-weight: bold; }
+        .log-entry.connect .log-text { color: #007bff; }
+        .status-badge { background: #eee; padding: 2px 8px; border-radius: 4px; font-size: 0.8em; margin-left: 10px; }
+    </style>
+</head>
+<body>
+
+    <h2>リハビリ装置コントローラー</h2>
+
+    <!-- BLE接続エリア -->
+    <div style="text-align: center; margin-bottom: 20px;">
+        <button id="connectBtn" onclick="connectToDevice()">デバイスに接続する</button>
+        <div style="margin-top:5px;">ステータス: <span id="status" class="status-badge" style="color:red;">未接続</span></div>
+    </div>
+
+    <!-- ===== モード選択 ===== -->
+    <div class="card mode-select">
+        <p class="mode-heading">動作モード</p>
+        <div class="mode-toggle">
+            <input type="radio" id="modeSimple" name="opmode" value="simple" checked onchange="onModeChange()">
+            <label for="modeSimple">単純反復モード</label>
+            <input type="radio" id="modeAssist" name="opmode" value="assist" onchange="onModeChange()">
+            <label for="modeAssist">アシストモード</label>
+        </div>
+    </div>
+
+    <!-- =============================================================
+         単純反復モード パネル（現行アプリと同一の操作系）
+         ============================================================= -->
+    <div id="simplePanel">
+
+        <!-- 中心位置（オフセット）設定カード -->
+        <div class="card offset">
+            <p class="offset-heading">オフセット：反復中心位置</p>
+            <div class="offset-row">
+                <div class="offset-inputs">
+                    <div class="input-subgroup">
+                        <span class="dir-label">方向</span>
+                        <select id="offsetDir" onchange="onOffsetDirChange()">
+                            <option value="neutral">中立位（0°）</option>
+                            <option value="palmar">掌屈方向</option>
+                            <option value="dorsal">背屈方向</option>
+                        </select>
+                    </div>
+                    <div class="input-subgroup">
+                        <span class="offset-title">角度</span>
+                        <input type="number" id="offsetMag" value="0" min="0" max="90" placeholder="0-90" disabled
+                               oninput="updateFeedback()">
+                        <span class="unit-inline">度</span>
+                    </div>
+                </div>
+            </div>
+            <div class="feedback" id="offsetFeedback">中心位置: 0°（中立位）</div>
+        </div>
+
+        <!-- 掌屈動作カード -->
+        <div class="card palmar">
+            <h3>動作１：掌屈（屈曲）方向</h3>
+            <div class="input-row">
+                <div class="input-group">
+                    <label>移動時間</label>
+                    <input type="number" id="time1" value="0" min="0" max="25.5" step="0.1" placeholder="0-25.5"
+                           oninput="updateFeedback()">
+                    <span class="unit">秒</span>
+                </div>
+                <div class="input-group">
+                    <label>ストレッチ幅</label>
+                    <input type="number" id="angle1" value="0" min="0" placeholder="0-90"
+                           oninput="updateFeedback()">
+                    <span class="unit">度</span>
+                </div>
+            </div>
+            <div class="feedback" id="palmarFeedback">手首の到達角度: —</div>
+            <div class="power-group">
+                <label>ストレッチ強度：<span id="palmarPowerVal" class="power-value">100</span>%</label>
+                <input type="range" id="palmarPower" min="0" max="100" value="100"
+                       oninput="document.getElementById('palmarPowerVal').innerText = this.value">
+            </div>
+        </div>
+
+        <!-- 背屈動作カード -->
+        <div class="card dorsal">
+            <h3>動作２：背屈（伸展）方向</h3>
+            <div class="input-row">
+                <div class="input-group">
+                    <label>移動時間</label>
+                    <input type="number" id="time2" value="0" min="0" max="25.5" step="0.1" placeholder="0-25.5"
+                           oninput="updateFeedback()">
+                    <span class="unit">秒</span>
+                </div>
+                <div class="input-group">
+                    <label>ストレッチ幅</label>
+                    <input type="number" id="angle2" value="0" min="0" placeholder="0-70"
+                           oninput="updateFeedback()">
+                    <span class="unit">度</span>
+                </div>
+            </div>
+            <div class="feedback" id="dorsalFeedback">手首の到達角度: —</div>
+            <div class="power-group">
+                <label>ストレッチ強度：<span id="dorsalPowerVal" class="power-value">100</span>%</label>
+                <input type="range" id="dorsalPower" min="0" max="100" value="100"
+                       oninput="document.getElementById('dorsalPowerVal').innerText = this.value">
+            </div>
+        </div>
+
+    </div><!-- /simplePanel -->
+
+    <!-- =============================================================
+         アシストモード パネル（随意運動＋可動域端までパッシブ伸張）
+         ============================================================= -->
+    <div id="assistPanel" class="hidden">
+
+        <!-- 掌屈（アシスト）カード -->
+        <div class="card palmar">
+            <h3>掌屈（屈曲）方向：可動域端まで伸張</h3>
+            <div class="input-row">
+                <div class="input-group">
+                    <label>可動域端（最大伸張角度）</label>
+                    <input type="number" id="palmarEnd" value="80" min="0" max="90" placeholder="0-90"
+                           oninput="updateFeedback()">
+                    <span class="unit">度</span>
+                </div>
+            </div>
+            <div class="feedback" id="assistPalmarFeedback">伸張端: 掌屈 80°</div>
+            <div class="power-group">
+                <label>ストレッチ強度：<span id="assistPalmarPowerVal" class="power-value">25</span>%</label>
+                <input type="range" id="assistPalmarPower" min="0" max="100" value="25"
+                       oninput="document.getElementById('assistPalmarPowerVal').innerText = this.value">
+            </div>
+        </div>
+
+        <!-- 背屈（アシスト）カード -->
+        <div class="card dorsal">
+            <h3>背屈（伸展）方向：可動域端まで伸張</h3>
+            <div class="input-row">
+                <div class="input-group">
+                    <label>可動域端（最大伸張角度）</label>
+                    <input type="number" id="dorsiEnd" value="60" min="0" max="70" placeholder="0-70"
+                           oninput="updateFeedback()">
+                    <span class="unit">度</span>
+                </div>
+            </div>
+            <div class="feedback" id="assistDorsalFeedback">伸張端: 背屈 60°</div>
+            <div class="power-group">
+                <label>ストレッチ強度：<span id="assistDorsalPowerVal" class="power-value">25</span>%</label>
+                <input type="range" id="assistDorsalPower" min="0" max="100" value="25"
+                       oninput="document.getElementById('assistDorsalPowerVal').innerText = this.value">
+            </div>
+        </div>
+
+    </div><!-- /assistPanel -->
+
+    <button id="sendBtn" onclick="sendMotionData()" disabled>設定を送信して開始 ▶</button>
+    <button id="stopBtn" onclick="sendStop()" disabled>■ 停止（脱力）</button>
+
+    <div class="log-label">通信ログ</div>
+    <div id="logArea" class="log"></div>
+
+    <script>
+        // BLE 識別子（ファームウェアと必ず一致させること）
+        const SERVICE_UUID = "0979fbb4-70ed-4dd5-af21-51a7067f25ea";
+        const CHAR_UUID    = "02ea9c24-b4b3-42de-88e7-0e418eb8b889";
+
+        // モードバイト（ファームの CMD_IDLE / CMD_SIMPLE / CMD_ASSIST と一致）
+        const CMD_IDLE   = 0x00;
+        const CMD_SIMPLE = 0x01;
+        const CMD_ASSIST = 0x02;
+
+        // サーボモーターの物理的な動作限界（マネージャーアプリで設定した値と合わせること）
+        const SERVO_MIN_DEG = -90; // 掌屈方向の上限（これ以上掌屈するとエラー）
+        const SERVO_MAX_DEG =  70; // 背屈方向の上限（これ以上背屈するとエラー）
+
+        let bleDevice = null;
+        let bleCharacteristic = null;
+
+        // 現在選択中のモード（"simple" / "assist"）
+        function currentMode() {
+            return document.querySelector('input[name="opmode"]:checked').value;
+        }
+
+        // ページ読み込み時にフィードバック表示を初期化する
+        window.addEventListener("DOMContentLoaded", () => { onModeChange(); });
+
+        // -------------------------------------------------------
+        // ログ出力（type: 'info'=灰 / 'connect'=青 / 'success'=緑 / 'error'=赤）
+        // -------------------------------------------------------
+        function log(text, type = 'info') {
+            const icons = { info: '　', connect: '📡', success: '✅', error: '❌' };
+            const time = new Date().toLocaleTimeString();
+            const logArea = document.getElementById('logArea');
+            logArea.innerHTML += `<div class="log-entry ${type}">
+                <span class="log-time">${time}</span>
+                <span class="log-text">${icons[type]} ${text}</span>
+            </div>`;
+            logArea.scrollTop = logArea.scrollHeight;
+        }
+
+        // -------------------------------------------------------
+        // 角度値（符号付き度数）を「掌屈 ○°」「背屈 ○°」形式の文字列に変換する
+        // -------------------------------------------------------
+        function formatAbsAngle(deg) {
+            if (deg < 0) return `掌屈 ${Math.abs(deg)}°`;
+            if (deg > 0) return `背屈 ${deg}°`;
+            return `0°（中立位）`;
+        }
+
+        // =======================================================
+        //  モード切替：表示パネルと送信ボタンの見た目を切り替える
+        // =======================================================
+        function onModeChange() {
+            const isAssist = currentMode() === "assist";
+            document.getElementById("simplePanel").classList.toggle("hidden", isAssist);
+            document.getElementById("assistPanel").classList.toggle("hidden", !isAssist);
+
+            const sendBtn = document.getElementById("sendBtn");
+            if (isAssist) {
+                sendBtn.classList.add("assist-send");
+                sendBtn.innerText = "アシストモードで送信 ▶";
+            } else {
+                sendBtn.classList.remove("assist-send");
+                sendBtn.innerText = "単純反復モードで送信 ▶";
+            }
+            updateFeedback();
+        }
+
+        // =======================================================
+        //  単純反復モード：中心位置オフセット（掌屈=負, 背屈=正）
+        // =======================================================
+        function getOffsetAngle() {
+            const mag = Math.abs(Number(document.getElementById("offsetMag").value) || 0);
+            const dir = document.getElementById("offsetDir").value;
+            if (dir === "palmar") return -mag;
+            if (dir === "dorsal") return  mag;
+            return 0; // 中立位
+        }
+
+        // 方向セレクタが中立位なら角度入力欄を無効化する
+        function onOffsetDirChange() {
+            const isNeutral = document.getElementById("offsetDir").value === "neutral";
+            const magInput  = document.getElementById("offsetMag");
+            magInput.disabled = isNeutral;
+            if (isNeutral) magInput.value = 0;
+            updateFeedback();
+        }
+
+        // =======================================================
+        //  入力値が変わるたびに呼ばれ、フィードバックとバリデーションを更新する
+        //  （モードに応じて単純反復／アシストの検証を振り分ける）
+        // =======================================================
+        function updateFeedback() {
+            if (currentMode() === "assist") {
+                updateAssistFeedback();
+            } else {
+                updateSimpleFeedback();
+            }
+        }
+
+        // ---- 単純反復モードのフィードバック・検証 ----
+        function updateSimpleFeedback() {
+            const offset = getOffsetAngle();
+            const angle1 = Math.abs(Number(document.getElementById("angle1").value) || 0);
+            const angle2 = Math.abs(Number(document.getElementById("angle2").value) || 0);
+
+            // 絶対位置（中心オフセット基準）。掌屈は負方向、背屈は正方向
+            const a1abs = offset - angle1;
+            const a2abs = offset + angle2;
+
+            // 中心位置フィードバック
+            const offsetFb = document.getElementById("offsetFeedback");
+            offsetFb.textContent = `中心位置: ${formatAbsAngle(offset)}`;
+            offsetFb.className = "feedback";
+
+            const centerLabel = offset === 0 ? '0°' : formatAbsAngle(offset);
+
+            // 掌屈フィードバック
+            const palmarFb = document.getElementById("palmarFeedback");
+            const palmarOk = a1abs >= SERVO_MIN_DEG && a1abs <= SERVO_MAX_DEG;
+            if (angle1 === 0) {
+                palmarFb.textContent = `手首の到達角度: ${centerLabel}（反復中心 - 動作無し）`;
+                palmarFb.className = "feedback";
+            } else if (palmarOk) {
+                palmarFb.textContent = `手首の到達角度: ${formatAbsAngle(a1abs)}`;
+                palmarFb.className = "feedback ok";
+            } else {
+                palmarFb.textContent = `手首の到達角度: ${formatAbsAngle(a1abs)}　⚠ サーボ動作範囲（掌屈${Math.abs(SERVO_MIN_DEG)}° / 背屈${SERVO_MAX_DEG}°）を超えています`;
+                palmarFb.className = "feedback warn";
+            }
+
+            // 背屈フィードバック
+            const dorsalFb = document.getElementById("dorsalFeedback");
+            const dorsalOk = a2abs >= SERVO_MIN_DEG && a2abs <= SERVO_MAX_DEG;
+            if (angle2 === 0) {
+                dorsalFb.textContent = `手首の到達角度: ${centerLabel}（反復中心 - 動作無し）`;
+                dorsalFb.className = "feedback";
+            } else if (dorsalOk) {
+                dorsalFb.textContent = `手首の到達角度: ${formatAbsAngle(a2abs)}`;
+                dorsalFb.className = "feedback ok";
+            } else {
+                dorsalFb.textContent = `手首の到達角度: ${formatAbsAngle(a2abs)}　⚠ サーボ動作範囲（掌屈${Math.abs(SERVO_MIN_DEG)}° / 背屈${SERVO_MAX_DEG}°）を超えています`;
+                dorsalFb.className = "feedback warn";
+            }
+
+            // 送信ボタン：接続済み かつ 範囲OK のときのみ有効
+            const allOk = (angle1 === 0 || palmarOk) && (angle2 === 0 || dorsalOk);
+            document.getElementById("sendBtn").disabled = !(bleCharacteristic && allOk);
+        }
+
+        // ---- アシストモードのフィードバック・検証（掌屈/背屈を個別に） ----
+        function updateAssistFeedback() {
+            const dorsiEnd  =  Math.abs(Number(document.getElementById("dorsiEnd").value)  || 0); // 背屈端（正）
+            const palmarEnd = -Math.abs(Number(document.getElementById("palmarEnd").value) || 0); // 掌屈端（負）
+
+            const palmarOk = palmarEnd <= 0 && palmarEnd >= SERVO_MIN_DEG;
+            const dorsiOk  = dorsiEnd  >= 0 && dorsiEnd  <= SERVO_MAX_DEG;
+
+            // 掌屈カードのフィードバック
+            const palmarFb = document.getElementById("assistPalmarFeedback");
+            if (palmarOk) {
+                palmarFb.textContent = `伸張端: ${formatAbsAngle(palmarEnd)}`;
+                palmarFb.className = "feedback ok";
+            } else {
+                palmarFb.textContent = `伸張端: ${formatAbsAngle(palmarEnd)}　⚠ サーボ動作範囲（掌屈${Math.abs(SERVO_MIN_DEG)}°）を超えています`;
+                palmarFb.className = "feedback warn";
+            }
+
+            // 背屈カードのフィードバック
+            const dorsalFb = document.getElementById("assistDorsalFeedback");
+            if (dorsiOk) {
+                dorsalFb.textContent = `伸張端: ${formatAbsAngle(dorsiEnd)}`;
+                dorsalFb.className = "feedback ok";
+            } else {
+                dorsalFb.textContent = `伸張端: ${formatAbsAngle(dorsiEnd)}　⚠ サーボ動作範囲（背屈${SERVO_MAX_DEG}°）を超えています`;
+                dorsalFb.className = "feedback warn";
+            }
+
+            document.getElementById("sendBtn").disabled = !(bleCharacteristic && palmarOk && dorsiOk);
+        }
+
+        // =======================================================
+        //  BLE接続処理
+        // =======================================================
+        async function connectToDevice() {
+            try {
+                log("デバイスを検索中...", "connect");
+
+                bleDevice = await navigator.bluetooth.requestDevice({
+                    filters: [{ services: [SERVICE_UUID] }]
+                });
+
+                bleDevice.addEventListener('gattserverdisconnected', onDisconnected);
+
+                const server  = await bleDevice.gatt.connect();
+                const service = await server.getPrimaryService(SERVICE_UUID);
+                bleCharacteristic = await service.getCharacteristic(CHAR_UUID);
+
+                document.getElementById("status").innerText   = "接続済み";
+                document.getElementById("status").style.color = "green";
+                document.getElementById("connectBtn").innerText             = "✅ 接続完了";
+                document.getElementById("connectBtn").style.backgroundColor = "#28a745";
+                document.getElementById("stopBtn").disabled = false;
+
+                log("接続成功！準備完了", "success");
+                updateFeedback();
+
+            } catch (error) {
+                log("エラー: " + error, "error");
+            }
+        }
+
+        // =======================================================
+        //  送信処理（選択中モードに応じてパケットを組み立てる）
+        // =======================================================
+        async function sendMotionData() {
+            if (!bleCharacteristic) return;
+            if (currentMode() === "assist") {
+                await sendAssistData();
+            } else {
+                await sendSimpleData();
+            }
+        }
+
+        // ---- 単純反復モード送信：[0x01, palmar, dorsal, offset, t1, a1abs, t2, a2abs]（8B）----
+        async function sendSimpleData() {
+            try {
+                const palmarPower = Number(document.getElementById("palmarPower").value);
+                const dorsalPower = Number(document.getElementById("dorsalPower").value);
+                const offset      = getOffsetAngle();
+                // 0.1秒単位に変換（1単位=0.1秒）
+                const t1 = Math.round(Number(document.getElementById("time1").value) * 10);
+                const t2 = Math.round(Number(document.getElementById("time2").value) * 10);
+                const angle1 = Math.abs(Number(document.getElementById("angle1").value) || 0);
+                const angle2 = Math.abs(Number(document.getElementById("angle2").value) || 0);
+
+                // 中心位置を基準に絶対角度を計算（掌屈=負方向, 背屈=正方向）
+                const a1abs = offset - angle1;
+                const a2abs = offset + angle2;
+
+                // サーボ動作範囲の最終チェック（送信直前にも確認）
+                if (a1abs < SERVO_MIN_DEG || a1abs > SERVO_MAX_DEG ||
+                    a2abs < SERVO_MIN_DEG || a2abs > SERVO_MAX_DEG) {
+                    log("絶対位置がサーボ動作範囲外です。設定を見直してください", "error");
+                    return;
+                }
+
+                // 先頭にモードバイト 0x01 を付けた8バイト。
+                // 負の値は Uint8Array で2の補数となり、Arduino側 int8_t で正しく復元される
+                const dataArray  = [CMD_SIMPLE, palmarPower, dorsalPower, offset, t1, a1abs, t2, a2abs];
+                const dataToSend = new Uint8Array(dataArray);
+
+                log(`[単純反復] 中心: ${formatAbsAngle(offset)}　掌屈: ${t1/10}秒→${formatAbsAngle(a1abs)} 強度${palmarPower}%　背屈: ${t2/10}秒→${formatAbsAngle(a2abs)} 強度${dorsalPower}%`);
+
+                await bleCharacteristic.writeValue(dataToSend);
+                log("送信完了！単純反復モードで開始します", "success");
+
+            } catch (error) {
+                log("送信エラー: " + error, "error");
+            }
+        }
+
+        // ---- アシストモード送信：[0x02, dorsiEnd(+), palmarEnd(-), palmarPower%, dorsalPower%]（5B）----
+        async function sendAssistData() {
+            try {
+                const dorsiEnd    =  Math.abs(Number(document.getElementById("dorsiEnd").value)  || 0); // 背屈端（正）
+                const palmarEnd   = -Math.abs(Number(document.getElementById("palmarEnd").value) || 0); // 掌屈端（負）
+                const palmarPower =  Number(document.getElementById("assistPalmarPower").value);
+                const dorsalPower =  Number(document.getElementById("assistDorsalPower").value);
+
+                // サーボ動作範囲の最終チェック（送信直前にも確認）
+                if (dorsiEnd < 0 || dorsiEnd > SERVO_MAX_DEG ||
+                    palmarEnd > 0 || palmarEnd < SERVO_MIN_DEG) {
+                    log("可動域端がサーボ動作範囲外です。設定を見直してください", "error");
+                    return;
+                }
+
+                // 先頭にモードバイト 0x02 を付けた5バイト（掌屈/背屈の強度を個別送信）
+                const dataArray  = [CMD_ASSIST, dorsiEnd, palmarEnd, palmarPower, dorsalPower];
+                const dataToSend = new Uint8Array(dataArray);
+
+                log(`[アシスト] 掌屈端 ${formatAbsAngle(palmarEnd)} 強度${palmarPower}%　背屈端 ${formatAbsAngle(dorsiEnd)} 強度${dorsalPower}%`);
+
+                await bleCharacteristic.writeValue(dataToSend);
+                log("送信完了！アシストモードで開始します", "success");
+
+            } catch (error) {
+                log("送信エラー: " + error, "error");
+            }
+        }
+
+        // =======================================================
+        //  停止（IDLE）送信：[0x00]（1B）。サーボを脱力して中立待機
+        // =======================================================
+        async function sendStop() {
+            if (!bleCharacteristic) return;
+            try {
+                await bleCharacteristic.writeValue(new Uint8Array([CMD_IDLE]));
+                log("停止コマンドを送信しました（脱力）", "success");
+            } catch (error) {
+                log("送信エラー: " + error, "error");
+            }
+        }
+
+        // =======================================================
+        //  BLE切断時の処理：UIを未接続状態に戻す
+        // =======================================================
+        function onDisconnected(event) {
+            log("デバイスとの接続が切れました", "error");
+
+            document.getElementById("status").innerText   = "未接続";
+            document.getElementById("status").style.color = "red";
+
+            const connectBtn = document.getElementById("connectBtn");
+            connectBtn.innerText             = "📡 デバイスに接続する";
+            connectBtn.style.backgroundColor = "#6c757d";
+            connectBtn.disabled = false;
+
+            document.getElementById("sendBtn").disabled = true;
+            document.getElementById("stopBtn").disabled = true;
+
+            bleDevice         = null;
+            bleCharacteristic = null;
+        }
+    </script>
+</body>
+</html>
