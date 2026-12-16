@@ -1,0 +1,667 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BITalino 接続テスト</title>
+<!--
+  筋電同時記録（W1）の段階2：BITalino（BT 版、Bluetooth Classic）単体の接続テスト。
+  Web Serial で BITalino の仮想 COM ポートを開き、1000Hz の計測データを受信・解読・保存する。
+    ・CRC4 とシーケンス番号（4bit）で、壊れたフレームと取りこぼしを数える
+    ・PC への届き方（まとまり方・間隔・遅れ）を記録し、時刻合わせの方式を決める材料にする
+    ・波形（mV 換算）を表示する
+
+  通信の取り決めの出典（2026-12-15 確認）：
+    py = 公式 Python API bitalino.py（BITalinoWorld/revolution-python-api）
+    fw = 公式 MCU ファーム（BITalinoWorld/firmware-bitalino-revolution）
+  - 通信速度 115200（py:117）。コマンドは 1 バイトずつ、各送信の前に 100ms 待つ（py:251）
+  - バージョン：0x07 を送ると "BITalino_v5.2\n" のような文字列が返る（py:530-539、fw main.c:30）
+  - 停止：計測中は 0x00、待機中でも安全に送れるのは 0xFF（fw uart.c:122,127。待機中の 0x00 は電池しきい値の設定になる fw uart.c:67-68）
+  - サンプリング周波数：(code<<6)|0x03、1000Hz=3,100Hz=2,10Hz=1,1Hz=0（py:174-202、fw uart.c:106-121）
+  - 開始：0x01 | (1<<(2+i))（i=0..5 が A1..A6）（py:204-209）。0x02 | ... は内蔵の模擬データモード（fw uart.c:72-78、simul.c）
+  - フレーム長：n≤4 は ceil((12+10n)/8)、n>4 は ceil((52+6(n-4))/8) バイト（py:473-476）
+  - 解読：最終バイトの上位4bit=シーケンス番号、下位4bit=CRC4。手前のバイトの上位4bit=I1,I2,O1,O2（py:492-496）
+          アナログ値はフレームの後ろから詰められ、5・6 番目に選んだチャンネルは上位 6bit のみ（py:497-514、fw live.c:89-109。端子番号ではなく並びの位置で決まる）
+          チャンネルは番号の小さい順に並ぶ（fw uart.c:84-89）
+  - CRC4：最終バイトの下位4bitを0にして、全バイトを上位ビットから x=x<<1; if(x&0x10) x^=0x03; x^=bit（py:482-491）
+  - 1000Hz では 2 フレームずつまとめて送られる（fw uart.c:207-209）。送信バッファがあふれると古いバイトを捨てる（fw uart.c:179-185）
+  - EMG の電圧換算：EMG(mV) = (ADC/2^n − 0.5)×3.3/1009×1000（n=10、5・6 番目のチャンネルは n=6）（EMG センサーのデータシート。docs/筋電同時記録_設計検討.md §1.3）
+-->
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --text: #1f2933; --muted: #616e7c;
+    --accent: #2563eb; --ok: #15803d; --ng: #b91c1c; --warn: #b45309; --line: #d9e2ec;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+         background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.6; }
+  main { max-width: 960px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: 16px 18px; margin-bottom: 14px; }
+  .card h2 { font-size: 16px; margin: 0 0 10px; }
+  ol { margin: 0; padding-left: 1.4em; }
+  .warn { background: #fff7ed; border-color: #fed7aa; color: var(--warn); }
+  .hidden { display: none; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 6px 0; }
+  .hint { color: var(--muted); font-size: 13px; }
+  button { font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--accent);
+           background: #fff; color: var(--accent); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .status { font-weight: 600; }
+  .status.ok { color: var(--ok); } .status.ng { color: var(--ng); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 5px 6px; text-align: right; white-space: nowrap; }
+  th { background: #f0f4f8; font-weight: 600; }
+  td.l, th.l { text-align: left; white-space: normal; }
+  td.ok { color: var(--ok); font-weight: 600; } td.ng { color: var(--ng); font-weight: 600; }
+  .chs label { margin-right: 14px; }
+  .chs input[type=text] { width: 7em; font-size: 13px; }
+  canvas { width: 100%; height: 300px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  #log { width: 100%; height: 140px; font-family: Consolas, monospace; font-size: 12px;
+         border: 1px solid var(--line); border-radius: 6px; padding: 6px; resize: vertical; }
+</style>
+</head>
+<body>
+<main>
+  <h1>BITalino 接続テスト</h1>
+  <p class="sub">BITalino（BT 版）を PC の Chrome から Web Serial でつなぎ、1000Hz の計測データが取りこぼしなく届くか、どう届くかを測ります。</p>
+
+  <div id="unsupported" class="card warn hidden">
+    このブラウザは Web Serial に対応していません。<b>PC版の Google Chrome または Microsoft Edge</b> で開いてください。
+  </div>
+
+  <div class="card warn">
+    <b>安全のため</b>：計測中は BITalino から<b>充電用の USB ケーブルを外してください</b>（ユーザーマニュアルの指示）。
+    電極を付けるのは、接続と記録の確認ができてからにしてください。
+  </div>
+
+  <div class="card">
+    <h2>手順</h2>
+    <ol>
+      <li><b>初回だけ：Windows とペアリング</b>。BITalino の電源を入れ、Windows の「設定」→「Bluetooth とデバイス」→「デバイスの追加」→「Bluetooth」で <code>BITalino-xx-xx</code> を選ぶ。PIN を聞かれたら <b>1234</b>。</li>
+      <li>「接続」を押し、一覧から BITalino（「Bluetooth リンク経由の標準シリアル」や BITalino の名前が付いた COM ポート）を選ぶ。バージョンが表示されれば接続成功。
+        <div class="hint">COM ポートが2つある場合は、どちらか一方で「バージョン」が返る方を使う（Windows では「発信」側のポートが使える）。</div></li>
+      <li>チャンネルとサンプリング周波数を選び、「計測開始」。</li>
+      <li>終わったら「計測停止」→「保存」。データの CSV と、条件・集計の JSON がダウンロードされる。</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>1. 接続</h2>
+    <div class="row">
+      <button id="btnConnect" class="primary">接続</button>
+      <button id="btnDisconnect" disabled>切断</button>
+      <button id="btnVersion" disabled>バージョン</button>
+      <span>状態：<span id="conn" class="status">未接続</span></span>
+    </div>
+    <div class="row">バージョン：<b id="version">—</b></div>
+  </div>
+
+  <div class="card">
+    <h2>2. 設定</h2>
+    <div class="row chs" id="chRow"></div>
+    <div class="row">
+      <label>サンプリング周波数
+        <select id="rate">
+          <option value="1000" selected>1000 Hz</option>
+          <option value="100">100 Hz</option>
+          <option value="10">10 Hz</option>
+          <option value="1">1 Hz</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="simul"> 内蔵の模擬データ（電極なしでの解読確認用）</label>
+    </div>
+    <div class="row hint" id="bwHint"></div>
+    <div class="hint">EMG センサーをどの端子（A1〜A6）に挿したかに合わせてチェックする。名前欄（例：屈筋・伸筋）は保存ファイルに残る。5 つ以上選ぶと、5・6 番目のチャンネルは上位 6bit だけが送られる（分解能が 1/16 になる）。</div>
+  </div>
+
+  <div class="card">
+    <h2>3. 計測</h2>
+    <div class="row">
+      <button id="btnStart" class="primary" disabled>計測開始</button>
+      <button id="btnStop" disabled>計測停止</button>
+      <button id="btnSave" disabled>保存</button>
+      <span>経過：<b id="elapsed">0</b> 秒</span>
+    </div>
+    <table>
+      <tr><th class="l">項目</th><th>値</th><th class="l">意味</th></tr>
+      <tr><td class="l">受信フレーム</td><td id="sFrames">—</td><td class="l">CRC が合ったフレームの数</td></tr>
+      <tr><td class="l">推定取りこぼし</td><td id="sLost">—</td><td class="l">シーケンス番号の飛びから数えた数（16 以上続けて落ちると数え漏れる）</td></tr>
+      <tr><td class="l">同期外れ／読み飛ばし</td><td id="sSync">—</td><td class="l">CRC が合わなくなった回数／フレームの区切りを探して捨てたバイト数</td></tr>
+      <tr><td class="l">実効サンプリング</td><td id="sRate">—</td><td class="l">（受信＋取りこぼし）÷ 経過時間（PC 時計）</td></tr>
+      <tr><td class="l">届き方</td><td id="sChunk">—</td><td class="l">PC が受け取った回数と、1回あたりのフレーム数（中央値／最大）</td></tr>
+      <tr><td class="l">受け取りの間隔</td><td id="sGap">—</td><td class="l">中央値／95%／最大 [ms]</td></tr>
+      <tr><td class="l">遅れ（暫定）</td><td id="sDelay">—</td><td class="l">5 秒ごとの最小の遅れに直線を当てた基準からの遅れ。中央値／95%／最大 [ms]</td></tr>
+      <tr><td class="l">BITalino の時計のずれ（暫定）</td><td id="sPpm">—</td><td class="l">上の直線の傾き。＋は BITalino の時計が PC より遅れる向き</td></tr>
+      <tr id="simRow" class="hidden"><td class="l">模擬データの照合</td><td id="sSim">—</td><td class="l">A2〜A6 の値がファームの模擬波形の表と一致した数／不一致の数</td></tr>
+      <tr><td class="l">デジタル入力 I1・I2</td><td id="sDig">—</td><td class="l">今の状態（同期パルスの確認用）</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>4. 波形（直近 5 秒、EMG 換算 mV）</h2>
+    <canvas id="wave"></canvas>
+    <div class="row hint" id="rmsRow"></div>
+  </div>
+
+  <div class="card">
+    <h2>ログ</h2>
+    <textarea id="log" readonly></textarea>
+  </div>
+</main>
+
+<script>
+'use strict';
+
+// ==CORE-BEGIN==（解読部分。node でも単体テストできるよう、DOM に触れない）
+const SPP_UUID = '00001101-0000-1000-8000-00805f9b34fb';   // シリアルポートプロファイル
+const RATE_CODE = { 1000: 3, 100: 2, 10: 1, 1: 0 };          // py:174-182
+
+// フレーム長 [バイト]（py:473-476）
+function frameLen(n) {
+  return n <= 4 ? Math.ceil((12 + 10 * n) / 8) : Math.ceil((52 + 6 * (n - 4)) / 8);
+}
+
+// CRC4 が合っているか（py:482-491）。最終バイトの下位4bitを0にして全ビットを流す
+function crc4ok(buf, off, len) {
+  let x = 0;
+  for (let i = 0; i < len; i++) {
+    let b = buf[off + i];
+    if (i === len - 1) b &= 0xF0;
+    for (let bit = 7; bit >= 0; bit--) {
+      x = (x << 1) & 0x1F;            // 判定に使うのは bit4 以下だけなので上位は捨ててよい
+      if (x & 0x10) x ^= 0x03;
+      x ^= (b >> bit) & 0x01;
+    }
+  }
+  return (buf[off + len - 1] & 0x0F) === (x & 0x0F);
+}
+
+// 1フレームを解読（py:492-514）。vals は長さ n（番号の小さいチャンネルから順）
+function decodeFrame(buf, off, len, n, vals) {
+  const B = (k) => buf[off + len - k];   // 後ろから k 番目
+  const b1 = B(1), b2 = B(2);
+  const seq = b1 >> 4;
+  const dig = (b2 >> 4) & 0x0F;          // bit3..0 = I1, I2, O1, O2
+  if (n > 0) vals[0] = ((b2 & 0x0F) << 6) | (B(3) >> 2);
+  if (n > 1) vals[1] = ((B(3) & 0x03) << 8) | B(4);
+  if (n > 2) vals[2] = (B(5) << 2) | (B(6) >> 6);
+  if (n > 3) vals[3] = ((B(6) & 0x3F) << 4) | (B(7) >> 4);
+  if (n > 4) vals[4] = ((B(7) & 0x0F) << 2) | (B(8) >> 6);
+  if (n > 5) vals[5] = B(8) & 0x3F;
+  return { seq, dig };
+}
+
+// バイト列からフレームを切り出す。区切りを見失ったら、3 フレーム続けて CRC と番号が合う位置を探す。
+// 限界：BITalino のデータに 1 バイトの欠けや混入があると、1 バイトずれた位置に「CRC も番号も偶然そろう」偽のフレームが
+// 約 1/16〜1/256 の確率で現れ、値の誤ったサンプルが 1 つ混ざりうる（CRC が 4bit しかないため）。
+// そこで区切りを取り直した直後の 1 フレームに印（resync）を付ける。解析では「resync=1 の行とその直前の行」を除く
+// （node での試験：3 種類の壊し方×6 通りのチャンネル数×300 回で、誤った値はすべてこの 2 行に収まった）
+class FrameParser {
+  constructor(n, onFrame) {
+    this.n = n; this.len = frameLen(n); this.onFrame = onFrame;
+    this.buf = new Uint8Array(0);
+    this.synced = false; this.lastSeq = -1; this.index = -1;
+    this.frames = 0; this.lost = 0; this.syncLoss = 0; this.skipped = 0;
+    this.flagNext = false;                       // 次に受け入れるフレームが「区切りを取り直した直後」か
+    this.vals = new Uint16Array(6);
+  }
+  // 3 フレーム続けて CRC が合い、番号が 1 ずつ増えるか
+  _goodRun(buf, pos) {
+    const L = this.len;
+    if (pos + 3 * L > buf.length) return null;   // データ不足（判定保留）
+    for (let k = 0; k < 3; k++) if (!crc4ok(buf, pos + k * L, L)) return false;
+    const s0 = buf[pos + L - 1] >> 4, s1 = buf[pos + 2 * L - 1] >> 4, s2 = buf[pos + 3 * L - 1] >> 4;
+    return ((s0 + 1) & 15) === s1 && ((s1 + 1) & 15) === s2;
+  }
+  push(chunk, arrival) {
+    let buf;
+    if (this.buf.length) { buf = new Uint8Array(this.buf.length + chunk.length); buf.set(this.buf); buf.set(chunk, this.buf.length); }
+    else buf = chunk;
+    const L = this.len;
+    let pos = 0, got = 0;
+    while (pos + L <= buf.length) {
+      if (!this.synced) {
+        const r = this._goodRun(buf, pos);
+        if (r === null) break;
+        if (!r) { pos++; this.skipped++; continue; }
+        this.synced = true;
+        if (this.frames > 0) this.flagNext = true;   // 計測の最初の同期は印を付けない
+      }
+      if (!crc4ok(buf, pos, L)) { this.synced = false; this.syncLoss++; continue; }
+      // 次のフレームの CRC も合うときだけ受け入れる（区切りのずれた偽のフレームが、番号まで偶然そろって通る 1/256 を防ぐ）。
+      // 次が壊れていた場合は今のフレームも捨てる（取りこぼしとして数えられるので、誤った値が混ざるよりよい）
+      if (pos + 2 * L > buf.length) break;           // 次のフレームが届くまで待つ
+      if (!crc4ok(buf, pos + L, L)) { this.synced = false; this.syncLoss++; continue; }
+      // 番号が予想（前＋1）と違うときは、区切りのずれた偽のフレームが偶然 CRC を通った可能性がある（CRC4 は 1/16 で一致）。
+      // その番号を信じるとサンプル番号が最大 15 ずれるので、ここから 3 フレーム続けて正しいときだけ受け入れる
+      if (this.lastSeq >= 0 && (buf[pos + L - 1] >> 4) !== ((this.lastSeq + 1) & 15)) {
+        const r = this._goodRun(buf, pos);
+        if (r === null) break;                       // 判定に足りるデータが来るまで待つ
+        if (!r) { this.synced = false; this.syncLoss++; continue; }
+      }
+      const { seq, dig } = decodeFrame(buf, pos, L, this.n, this.vals);
+      let gap = 0;
+      if (this.lastSeq >= 0) gap = (seq - this.lastSeq - 1 + 16) & 15;
+      this.lost += gap;
+      this.index += 1 + gap;
+      this.lastSeq = seq;
+      this.frames++; got++;
+      const resync = this.flagNext; this.flagNext = false;
+      this.onFrame(this.index, seq, dig, this.vals, arrival, gap, resync);
+      pos += L;
+    }
+    this.buf = buf.slice(pos);
+    return got;
+  }
+}
+
+// EMG の電圧換算 [mV]（n=10。5・6 番目のチャンネルは 6bit なので n=6）
+function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000; }
+
+// ファームの模擬データの表（fw simul.c）。A1（ECG）は表を写していないので照合しない
+const SIM = {
+  1: { idx: (s) => (s >= 50 ? s - 50 : s), t: [437,977,741,594,553,722,5,801,948,8,844,785,1020,233,941,657,108,274,781,824,107,481,224,944,328,877,266,898,193,777,32,657,580,385,217,810,149,500,13,191,496,858,144,749,707,35,500,994,115,760] },
+  2: { idx: (s) => s % 20, t: [511,669,811,924,997,1022,997,924,811,669,511,353,211,98,25,0,25,98,211,353] },
+  3: { idx: (s) => s % 25, t: [511,638,757,861,942,997,1021,1013,973,905,811,699,575,447,323,211,117,49,9,1,25,80,161,265,384] },
+  4: { idx: (s) => (s >= 50 ? s - 50 : s), t: [31,35,39,42,46,49,52,55,57,59,60,61,62,62,61,60,59,57,55,52,49,46,42,39,35,31,27,23,20,16,13,10,7,5,3,2,1,0,0,1,2,3,5,7,10,13,16,20,23,27] },
+  5: { idx: (s) => s, t: [31,33,35,37,39,41,42,44,46,48,49,51,52,54,55,56,57,58,59,60,60,61,61,62,62,62,62,62,61,61,60,60,59,58,57,56,55,54,52,51,49,48,46,44,42,41,39,37,35,33,31,29,27,25,23,21,20,18,16,14,13,11,10,8,7,6,5,4,3,2,2,1,1,0,0,0,0,0,1,1,2,2,3,4,5,6,7,8,10,11,13,14,16,18,20,21,23,25,27,29] },
+};
+// 模擬データの期待値（ch=0..5 は A1..A6、s=フレーム番号%100）。照合しない場合は -1
+function simExpected(ch, s) { const e = SIM[ch]; return e ? e.t[e.idx(s)] : -1; }
+// ==CORE-END==
+
+// ---------------- 画面まわり ----------------
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function log(msg) {
+  const t = new Date().toLocaleTimeString('ja-JP', { hour12: false });
+  const el = $('log'); el.value += `[${t}] ${msg}\n`; el.scrollTop = el.scrollHeight;
+}
+
+let port = null, reader = null, writer = null, readLoopDone = null;
+let mode = 'discard';            // 'discard' | 'text' | 'frames'
+let textBuf = '', textResolve = null;
+let versionStr = '';
+let acquiring = false;
+
+// 記録
+let parser = null, rec = null, recStartPc = 0, recStartDate = null, firstArrival = null;
+let chList = [], chNames = [], rate = 1000, simulated = false;
+
+// ---- チャンネル選択欄 ----
+(function buildChannelRow() {
+  const row = $('chRow');
+  for (let i = 0; i < 6; i++) {
+    const w = document.createElement('label');
+    w.innerHTML = `<input type="checkbox" id="ch${i}" ${i < 3 ? 'checked' : ''}> A${i + 1} <input type="text" id="chn${i}" placeholder="名前">`;
+    row.appendChild(w);
+  }
+  row.addEventListener('change', updateBwHint);
+  $('rate').addEventListener('change', updateBwHint);
+  updateBwHint();
+})();
+
+function selectedChannels() { const a = []; for (let i = 0; i < 6; i++) if ($(`ch${i}`).checked) a.push(i); return a; }
+
+function updateBwHint() {
+  const n = selectedChannels().length, r = Number($('rate').value);
+  if (n === 0) { $('bwHint').textContent = 'チャンネルを1つ以上選んでください'; return; }
+  const kbps = frameLen(n) * 8 * r / 1000;
+  const over = kbps > 64;
+  $('bwHint').innerHTML = `1フレーム ${frameLen(n)} バイト → ${kbps.toFixed(0)} kbps（BT 版の公称上限 64 kbps）` +
+    (over ? ' <b style="color:#b91c1c">上限を超えます</b>' : (kbps >= 64 ? ' <b style="color:#b45309">上限ちょうど</b>' : ''));
+}
+
+function setConn(text, cls) { const el = $('conn'); el.textContent = text; el.className = 'status ' + (cls || ''); }
+function refreshButtons() {
+  const c = !!port;
+  $('btnConnect').disabled = c; $('btnDisconnect').disabled = !c;
+  $('btnVersion').disabled = !c || acquiring;
+  $('btnStart').disabled = !c || acquiring;
+  $('btnStop').disabled = !c || !acquiring;
+  $('btnSave').disabled = !rec || acquiring || rec.count === 0;
+  for (let i = 0; i < 6; i++) { $(`ch${i}`).disabled = acquiring; }
+  $('rate').disabled = acquiring; $('simul').disabled = acquiring;
+}
+
+// ---- 送受信 ----
+async function sendByte(b) {
+  await sleep(100);                       // py:251 と同じく、各コマンドの前に 100ms 待つ
+  await writer.write(Uint8Array.of(b));
+}
+
+async function readLoop() {
+  while (port && port.readable) {
+    reader = port.readable.getReader();
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const arrival = performance.now();
+        if (!value || value.length === 0) continue;
+        if (mode === 'frames') onChunk(value, arrival);
+        else if (mode === 'text') onText(value);
+      }
+    } catch (e) {
+      log('受信エラー: ' + e.message);
+    } finally {
+      try { reader.releaseLock(); } catch (_) {}
+      reader = null;
+    }
+    if (!port) break;
+    break;
+  }
+}
+
+function onText(value) {
+  for (const b of value) textBuf += String.fromCharCode(b);
+  if (textResolve && textBuf.includes('BITalino') && textBuf.endsWith('\n')) {
+    const r = textResolve; textResolve = null; r(textBuf);
+  }
+}
+
+async function readVersion() {
+  textBuf = ''; mode = 'text';
+  const p = new Promise((res) => { textResolve = res; });
+  await sendByte(0x07);
+  const t = await Promise.race([p, sleep(3000).then(() => null)]);
+  textResolve = null; mode = 'discard';
+  if (!t) { log('バージョンの返事がない（3秒）。COM ポートが違うか、BITalino の電源が入っていない可能性'); return null; }
+  const s = t.slice(t.indexOf('BITalino')).replace(/[\r\n]+$/, '');   // py:539
+  versionStr = s; $('version').textContent = s;
+  const m = s.match(/_v(\d+\.\d)/) || s.match(/V(\d+\.\d)/);           // py:129-137
+  const v = m ? parseFloat(m[1]) : NaN;
+  log(`バージョン: ${s}（${v >= 4.2 ? '(r)evolution 系' : '旧型または不明'}）`);
+  return s;
+}
+
+async function connect() {
+  try {
+    port = await navigator.serial.requestPort({ allowedBluetoothServiceClassIds: [SPP_UUID] });
+  } catch (e) { log('ポートが選ばれなかった: ' + e.message); port = null; return; }
+  try {
+    await port.open({ baudRate: 115200, bufferSize: 1 << 20 });
+  } catch (e) { log('ポートを開けない: ' + e.message); port = null; refreshButtons(); return; }
+  writer = port.writable.getWriter();
+  setConn('接続中…');
+  readLoopDone = readLoop();
+  refreshButtons();
+  mode = 'discard';
+  await sendByte(0xFF);          // 計測中なら停止。待機中は無視される（fw uart.c:122,127）
+  await sleep(300);
+  const v = await readVersion();
+  setConn(v ? '接続' : '接続（応答なし）', v ? 'ok' : 'ng');
+  refreshButtons();
+}
+
+async function disconnect() {
+  try { if (acquiring) await stopAcq(); } catch (_) {}
+  const p = port; port = null;
+  try { if (reader) await reader.cancel(); } catch (_) {}
+  try { if (writer) { writer.releaseLock(); writer = null; } } catch (_) {}
+  try { await readLoopDone; } catch (_) {}
+  try { await p.close(); } catch (e) { log('閉じるときのエラー: ' + e.message); }
+  setConn('未接続'); refreshButtons(); log('切断した');
+}
+
+// ---- 記録の入れ物 ----
+class Recorder {
+  constructor(n) {
+    this.n = n; this.count = 0; this.CH = 65536; this.blocks = [];
+    this.chunkT = []; this.chunkFrames = []; this.chunkLastIdx = [];
+  }
+  _block() {
+    const n = this.n, CH = this.CH;
+    const b = { idx: new Int32Array(CH), seq: new Uint8Array(CH), dig: new Uint8Array(CH),
+                val: new Uint16Array(CH * n), arr: new Float64Array(CH) };
+    this.blocks.push(b); return b;
+  }
+  add(idx, seq, dig, vals, arrival) {
+    const k = this.count % this.CH;
+    const b = k === 0 ? this._block() : this.blocks[this.blocks.length - 1];
+    b.idx[k] = idx; b.seq[k] = seq; b.dig[k] = dig; b.arr[k] = arrival;
+    for (let c = 0; c < this.n; c++) b.val[k * this.n + c] = vals[c];
+    this.count++;
+  }
+}
+
+// ---- 波形用のリングバッファ（直近 5 秒） ----
+let ring = null, ringPos = 0, ringLen = 0;
+function ringInit(n, r) { ringLen = Math.max(10, 5 * r); ring = []; for (let c = 0; c < n; c++) ring.push(new Float32Array(ringLen)); ringPos = 0; }
+
+// ---- 統計 ----
+let lastDig = 0, simOk = 0, simNg = 0;
+function onFrame(idx, seq, dig, vals, arrival, gap, resync) {
+  rec.add(idx, seq, dig | (resync ? 0x10 : 0), vals, arrival - recStartPc);   // dig の bit4 に resync の印を入れる
+  lastDig = dig;
+  for (let c = 0; c < chList.length; c++) {
+    const bits = c >= 4 ? 6 : 10;                 // 並びの位置で決まる（fw live.c:105-109）
+    ring[c][ringPos] = emgMv(vals[c], bits);
+    if (simulated && !resync) {
+      const e = simExpected(chList[c], idx % 100);
+      if (e >= 0) { if (e === vals[c]) simOk++; else simNg++; }
+    }
+  }
+  ringPos = (ringPos + 1) % ringLen;
+}
+
+function onChunk(value, arrival) {
+  if (firstArrival === null) firstArrival = arrival;
+  const got = parser.push(value, arrival);
+  if (got > 0) {
+    rec.chunkT.push(arrival - recStartPc);
+    rec.chunkFrames.push(got);
+    rec.chunkLastIdx.push(parser.index);
+  }
+}
+
+function quant(arr, q) {
+  if (arr.length === 0) return NaN;
+  const a = Float64Array.from(arr).sort();
+  return a[Math.min(a.length - 1, Math.floor(q * (a.length - 1)))];
+}
+
+// 到着の遅れ：d = 到着時刻 − サンプル番号×周期（受け取りごとに、その中の最後のフレームで計算）
+// 5 秒ごとの最小値に最小二乗で直線を当て、その直線からの差を「遅れ」とする（暫定。本解析は保存データで行う）
+function delayStats() {
+  const T = rec.chunkT, I = rec.chunkLastIdx, per = 1000 / rate;
+  if (T.length < 10) return null;
+  const W = 5000, mins = [];
+  let wStart = T[0], best = null;
+  for (let i = 0; i < T.length; i++) {
+    const d = T[i] - I[i] * per;
+    if (T[i] - wStart >= W) { if (best) mins.push(best); wStart = T[i]; best = null; }
+    if (!best || d < best.d) best = { t: T[i], d };
+  }
+  if (best) mins.push(best);
+  let slope = 0, icpt = mins[0].d;
+  if (mins.length >= 3) {
+    let st = 0, sd = 0, stt = 0, std = 0; const m = mins.length;
+    for (const p of mins) { st += p.t; sd += p.d; stt += p.t * p.t; std += p.t * p.d; }
+    slope = (m * std - st * sd) / (m * stt - st * st); icpt = (sd - slope * st) / m;
+  }
+  let lo = Infinity; for (const p of mins) lo = Math.min(lo, p.d - (icpt + slope * p.t));
+  const rel = new Float64Array(T.length);
+  for (let i = 0; i < T.length; i++) rel[i] = T[i] - I[i] * per - (icpt + slope * T[i]) - lo;
+  return { ppm: slope * 1e6, med: quant(rel, 0.5), p95: quant(rel, 0.95), max: quant(rel, 1) };
+}
+
+function refreshStats() {
+  if (!rec || !parser) return;
+  const now = performance.now();
+  if (acquiring) $('elapsed').textContent = Math.floor((now - recStartPc) / 1000);
+  $('sFrames').textContent = parser.frames.toLocaleString();
+  $('sLost').textContent = parser.lost.toLocaleString();
+  $('sLost').className = parser.lost ? 'ng' : 'ok';
+  $('sSync').textContent = `${parser.syncLoss}／${parser.skipped}`;
+  $('sSync').className = parser.syncLoss ? 'ng' : 'ok';
+  if (firstArrival !== null && parser.frames > 1) {
+    const el = (now - firstArrival) / 1000;
+    $('sRate').textContent = `${((parser.frames + parser.lost) / el).toFixed(1)} Hz`;
+  }
+  const F = rec.chunkFrames, T = rec.chunkT;
+  if (F.length) {
+    $('sChunk').textContent = `${F.length.toLocaleString()} 回、${quant(F, 0.5)}／${quant(F, 1)} フレーム`;
+    const recent = T.slice(-5000), g = [];
+    for (let i = 1; i < recent.length; i++) g.push(recent[i] - recent[i - 1]);
+    if (g.length) $('sGap').textContent = `${quant(g, 0.5).toFixed(1)}／${quant(g, 0.95).toFixed(1)}／${quant(g, 1).toFixed(1)}`;
+  }
+  const ds = delayStats();
+  if (ds) {
+    $('sDelay').textContent = `${ds.med.toFixed(1)}／${ds.p95.toFixed(1)}／${ds.max.toFixed(1)}`;
+    $('sPpm').textContent = `${ds.ppm >= 0 ? '+' : ''}${ds.ppm.toFixed(0)} ppm`;
+  }
+  if (simulated) { $('sSim').textContent = `${simOk.toLocaleString()}／${simNg.toLocaleString()}`; $('sSim').className = simNg ? 'ng' : 'ok'; }
+  $('sDig').textContent = `I1=${(lastDig >> 3) & 1}  I2=${(lastDig >> 2) & 1}`;
+}
+
+// ---- 波形描画 ----
+function drawWave() {
+  const cv = $('wave');
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== W) cv.width = W; if (cv.height !== H) cv.height = H;
+  const g = cv.getContext('2d');
+  g.clearRect(0, 0, W, H);
+  if (!ring) return;
+  const n = ring.length, h = H / n, rms = [];
+  for (let c = 0; c < n; c++) {
+    const y0 = c * h, mid = y0 + h / 2, buf = ring[c];
+    let amp = 0.2;                                  // 縦軸の半幅 [mV]（自動で広げる）
+    for (let i = 0; i < ringLen; i++) amp = Math.max(amp, Math.abs(buf[i]));
+    amp = Math.min(amp * 1.1, 1.7);
+    g.strokeStyle = '#d9e2ec'; g.beginPath(); g.moveTo(0, mid); g.lineTo(W, mid); g.stroke();
+    if (c > 0) { g.strokeStyle = '#9aa5b1'; g.beginPath(); g.moveTo(0, y0); g.lineTo(W, y0); g.stroke(); }
+    g.strokeStyle = '#2563eb'; g.beginPath();
+    for (let x = 0; x < W; x++) {
+      const a = Math.floor(x * ringLen / W), b = Math.max(a + 1, Math.floor((x + 1) * ringLen / W));
+      let lo = Infinity, hi = -Infinity;
+      for (let i = a; i < b; i++) { const v = buf[(ringPos + i) % ringLen]; if (v < lo) lo = v; if (v > hi) hi = v; }
+      g.moveTo(x + 0.5, mid - hi / amp * h * 0.45); g.lineTo(x + 0.5, mid - lo / amp * h * 0.45 + 0.5);
+    }
+    g.stroke();
+    g.fillStyle = '#1f2933'; g.font = '12px sans-serif';
+    const name = chNames[c] ? `A${chList[c] + 1}（${chNames[c]}）` : `A${chList[c] + 1}`;
+    g.fillText(`${name}  ±${amp.toFixed(2)} mV`, 6, y0 + 14);
+    // 直近 250ms の RMS
+    const m = Math.max(1, Math.round(rate / 4)); let s = 0;
+    for (let i = 1; i <= m; i++) { const v = buf[(ringPos - i + ringLen) % ringLen]; s += v * v; }
+    rms.push(`${name}: ${Math.sqrt(s / m).toFixed(3)} mV`);
+  }
+  $('rmsRow').textContent = '直近 250ms の RMS　' + rms.join('　');
+}
+
+// ---- 計測の開始・停止 ----
+async function startAcq() {
+  chList = selectedChannels();
+  if (chList.length === 0) { log('チャンネルを選んでください'); return; }
+  rate = Number($('rate').value); simulated = $('simul').checked;
+  chNames = chList.map((i) => $(`chn${i}`).value.trim());
+  mode = 'discard';
+  await sendByte((RATE_CODE[rate] << 6) | 0x03);              // py:202
+  let cmd = simulated ? 0x02 : 0x01;
+  for (const i of chList) cmd |= 1 << (2 + i);                  // py:205-207
+  parser = new FrameParser(chList.length, onFrame);
+  rec = new Recorder(chList.length);
+  ringInit(chList.length, rate);
+  simOk = 0; simNg = 0; firstArrival = null;
+  $('simRow').classList.toggle('hidden', !simulated);
+  await sleep(100);
+  recStartPc = performance.now(); recStartDate = new Date();
+  mode = 'frames';
+  await writer.write(Uint8Array.of(cmd));
+  acquiring = true; refreshButtons();
+  log(`計測開始：${chList.map((i) => 'A' + (i + 1)).join(',')}、${rate}Hz、${simulated ? '模擬データ' : '実測'}（開始コマンド 0x${cmd.toString(16)}）`);
+}
+
+async function stopAcq() {
+  await writer.write(Uint8Array.of(0x00));                      // 計測中の停止（fw uart.c:127）
+  await sleep(300);                                             // 送信途中のフレームを受け切る
+  mode = 'discard';
+  acquiring = false; refreshButtons(); refreshStats();
+  log(`計測停止：受信 ${parser.frames}、取りこぼし推定 ${parser.lost}、同期外れ ${parser.syncLoss}、読み飛ばし ${parser.skipped} バイト`);
+}
+
+// ---- 保存 ----
+function stamp(d) {
+  const p = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+function download(name, parts, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(parts, { type }));
+  a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function save() {
+  const base = `bitalino_${stamp(recStartDate)}`;
+  const n = rec.n, chCols = chList.map((i) => 'A' + (i + 1));
+  const parts = [`sample_index,seq,I1,I2,O1,O2,resync,${chCols.join(',')},arrival_ms\n`];
+  let lines = [];
+  for (let k = 0; k < rec.count; k++) {
+    const b = rec.blocks[Math.floor(k / rec.CH)], j = k % rec.CH, dg = b.dig[j];
+    let s = `${b.idx[j]},${b.seq[j]},${(dg >> 3) & 1},${(dg >> 2) & 1},${(dg >> 1) & 1},${dg & 1},${(dg >> 4) & 1}`;
+    for (let c = 0; c < n; c++) s += ',' + b.val[j * n + c];
+    s += ',' + b.arr[j].toFixed(3);
+    lines.push(s);
+    if (lines.length >= 20000) { parts.push(lines.join('\n') + '\n'); lines = []; }
+  }
+  if (lines.length) parts.push(lines.join('\n') + '\n');
+  download(`${base}_data.csv`, parts, 'text/csv');
+
+  const ds = delayStats();
+  const meta = {
+    page: 'bitalino_test.html',
+    version: versionStr,
+    start_local: recStartDate.toString(),
+    start_iso: recStartDate.toISOString(),
+    start_epoch_ms: performance.timeOrigin + recStartPc,   // arrival_ms の 0 に当たる PC の時刻（ほかの記録との突き合わせ用）
+    sampling_hz: rate, simulated,
+    channels: chList.map((i, c) => ({ column: 'A' + (i + 1), name: chNames[c] || '', adc_bits: c >= 4 ? 6 : 10 })),
+    frame_bytes: frameLen(n),
+    frames: parser.frames, lost_estimated: parser.lost, sync_losses: parser.syncLoss, skipped_bytes: parser.skipped,
+    chunks: rec.chunkT.length,
+    delay_provisional_ms: ds ? { median: ds.med, p95: ds.p95, max: ds.max } : null,
+    clock_ppm_provisional: ds ? ds.ppm : null,
+    sim_check: simulated ? { ok: simOk, ng: simNg } : null,
+    columns: {
+      sample_index: '計測開始からのサンプル番号（取りこぼしの分も数える）。時刻 = sample_index / sampling_hz 秒',
+      seq: 'BITalino のシーケンス番号（0〜15）',
+      'I1,I2,O1,O2': 'デジタル入出力（模擬データモードでは意味を持たない）',
+      resync: '1 = データの区切りを取り直した直後のフレーム。この行とその直前の行は値が誤っている可能性がわずかにあるので、解析では除く',
+      'A*': 'ADC の生の値（10bit。5・6 番目のチャンネルは 6bit）',
+      arrival_ms: 'そのフレームを含むデータを PC が受け取った時刻（計測開始からの ms、performance.now 基準）',
+    },
+    emg_mV: '(ADC / 2^bits - 0.5) * 3.3 / 1009 * 1000',
+  };
+  download(`${base}_meta.json`, [JSON.stringify(meta, null, 2)], 'application/json');
+  log(`保存：${base}_data.csv（${rec.count.toLocaleString()} 行）、${base}_meta.json`);
+}
+
+// ---- 初期化 ----
+(function init() {
+  if (!('serial' in navigator)) {
+    $('unsupported').classList.remove('hidden');
+    $('btnConnect').disabled = true;
+    return;
+  }
+  $('btnConnect').onclick = connect;
+  $('btnDisconnect').onclick = disconnect;
+  $('btnVersion').onclick = readVersion;
+  $('btnStart').onclick = () => startAcq().catch((e) => log('開始エラー: ' + e.message));
+  $('btnStop').onclick = () => stopAcq().catch((e) => log('停止エラー: ' + e.message));
+  $('btnSave').onclick = save;
+  navigator.serial.addEventListener('disconnect', (e) => {
+    if (port && e.target === port) { log('ポートが切れた（BITalino の電源 OFF または Bluetooth の切断）'); acquiring = false; disconnect(); }
+  });
+  setInterval(refreshStats, 1000);
+  (function loop() { drawWave(); requestAnimationFrame(loop); })();
+  refreshButtons();
+})();
+</script>
+</body>
+</html>

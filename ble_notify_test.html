@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BLE送り返し（Notify）テスト</title>
+<!--
+  PMX_BleNotifyTest.ino と対になる受信テストページ（筋電同時記録 W1 の段階1）。
+  デバイスが BLE Notify で 20バイトのパケットを送り、このページが受信して次を集計する：
+    ・通し番号（seq）の飛びから取りこぼし数
+    ・PC 到着時刻とデバイス時刻（t_ms）の差 d の分布（遅れと揺れ）
+    ・d の「下側包絡線」（区間ごとの最小値）から、時計のずれ（ppm）と、包絡線のばらつき（＝無線だけで時刻をそろえたときの誤差の目安）
+  パケット形式は PMX_BleNotifyTest.ino 冒頭のコメントと一致させること。
+-->
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --text: #1f2933; --muted: #616e7c;
+    --accent: #2563eb; --ok: #15803d; --ng: #b91c1c; --warn: #b45309; --line: #d9e2ec;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+         background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.6; }
+  main { max-width: 920px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: 16px 18px; margin-bottom: 14px; }
+  .card h2 { font-size: 16px; margin: 0 0 10px; }
+  ol { margin: 0; padding-left: 1.4em; }
+  .warn { background: #fff7ed; border-color: #fed7aa; color: var(--warn); }
+  .hidden { display: none; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 6px 0; }
+  .hint { color: var(--muted); font-size: 13px; }
+  button { font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--accent);
+           background: #fff; color: var(--accent); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .status { font-weight: 600; }
+  .status.ok { color: var(--ok); } .status.ng { color: var(--ng); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 5px 6px; text-align: right; white-space: nowrap; }
+  th { background: #f0f4f8; font-weight: 600; }
+  td.l, th.l { text-align: left; white-space: normal; }
+  td.ok { color: var(--ok); font-weight: 600; } td.ng { color: var(--ng); font-weight: 600; }
+  canvas { width: 100%; height: 180px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+  #log { width: 100%; height: 140px; font-family: Consolas, monospace; font-size: 12px;
+         border: 1px solid var(--line); border-radius: 6px; padding: 6px; resize: vertical; }
+</style>
+</head>
+<body>
+<main>
+  <h1>BLE送り返し（Notify）テスト</h1>
+  <p class="sub">デバイスから PC へ BLE でデータを送り返したときの、取りこぼし・遅れ・揺れを測ります（サーボは動きません）。</p>
+
+  <div id="unsupported" class="card warn hidden">
+    このブラウザは Web Bluetooth に対応していません。<b>PC版の Google Chrome または Microsoft Edge</b> で開いてください。
+  </div>
+
+  <div class="card">
+    <h2>手順</h2>
+    <ol>
+      <li>テスト用スケッチ <code>PMX_BleNotifyTest.ino</code> を書き込む。USB をつないで Arduino IDE のシリアルモニタ（115200bps）を開いておくと、デバイス側の集計（<code>S,</code> 行）が見られる</li>
+      <li>「デバイスに接続」を押し、一覧から <b>PMX_Notify_Test</b> を選ぶ（つないだ時点から受信が始まる）</li>
+      <li>「計測開始」を押して数分待つ。<b>このタブを前面に出したまま</b>にする（裏に回すとブラウザが処理を間引くことがある）</li>
+      <li>「計測停止」→「CSV保存」。データ（<code>…_data.csv</code>）と結果の要約（<code>…_summary.csv</code>）が保存される</li>
+      <li>サーボでも試すときは、サーボの電源を入れてからシリアルモニタで <code>s</code> を送る（読み取りのみで動かない）</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>1. 接続</h2>
+    <div class="row">
+      <button id="btnConnect" class="primary">デバイスに接続</button>
+      <button id="btnDisconnect" disabled>切断</button>
+      <span>状態：<span id="connStatus" class="status">未接続</span></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. 計測</h2>
+    <div class="row">
+      <button id="btnStart" class="primary" disabled>計測開始</button>
+      <button id="btnStop" disabled>計測停止</button>
+      <button id="btnSave" disabled>CSV保存</button>
+      <span>受信：<span id="rxCount">0</span> 件 ／ 経過 <span id="elapsed">0</span> 秒</span>
+    </div>
+    <p class="hint">計測開始で集計をリセットします。目安として、1回3〜5分。</p>
+  </div>
+
+  <div class="card">
+    <h2>3. 結果</h2>
+    <table>
+      <thead><tr><th class="l">項目</th><th>値</th><th class="l">見方</th></tr></thead>
+      <tbody id="resultBody"></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>4. 遅れの推移（時計のずれを補正した遅れ）</h2>
+    <canvas id="chart" width="880" height="180"></canvas>
+    <p class="hint">横軸：計測開始からの秒数、縦軸：遅れ [ms]（下側包絡線の当てはめ直線からの差。時計のずれは補正済み）。点＝各パケット、赤線＝区間ごとの最小値（0付近に並ぶほど包絡線が安定）。</p>
+  </div>
+
+  <div class="card">
+    <h2>ログ</h2>
+    <textarea id="log" readonly></textarea>
+  </div>
+</main>
+
+<script>
+// ================= 定数（PMX_BleNotifyTest.ino と一致させる） =================
+const SERVICE_UUID = 'bec90389-5f59-4900-81a8-8b54cfc4b48f';
+const NOTIFY_UUID  = 'd185103c-783e-4279-bc52-73677b6fcb49';
+const PACKET_BYTES = 20;            // パケット長（固定）
+const POS_SCALE    = 100;           // 位置 0.01°単位 → 度
+const SPEED_SCALE  = 10;            // 速度 0.1°/s単位 → °/s
+const BLOCK_MS     = 5000;          // 下側包絡線を取る区間の長さ [ms]（デバイス時刻基準）
+const SEQ_RESYNC   = 1000;          // seq の飛びがこれ以上なら取りこぼしではなく再同期とみなす
+const RENDER_MS    = 500;           // 画面更新周期 [ms]
+
+// ================= 状態 =================
+let device = null, characteristic = null;
+let recording = false;
+let recStartPc = 0;                 // 計測開始時の performance.now()
+let recStartDate = null;            // 計測開始の日時（ファイル名用）
+let rows = [];                      // 受信データ（計測中のみ蓄積）
+let stats = null;                   // 集計
+let rxTotal = 0;                    // 接続中の総受信数（計測外も含む）
+
+const $ = id => document.getElementById(id);
+
+// ログ欄に時刻つきで1行追加する
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  const el = $('log');
+  el.value += `[${t}] ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+// 集計を初期化する
+function resetStats() {
+  stats = {
+    count: 0, lost: 0, dup: 0, resync: 0, badLen: 0,
+    lastSeq: null, lastArrival: null, maxGapMs: 0,
+    readErr: 0, servoCount: 0, maxNotifyUs: 0, maxReadUs: 0, intervalMs: null,
+  };
+}
+
+// ================= 接続 =================
+// デバイスを選んで接続し、Notify の購読を始める
+async function connect() {
+  try {
+    device = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE_UUID] }] });
+    device.addEventListener('gattserverdisconnected', onDisconnected);
+    setConn('接続中…', '');
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE_UUID);
+    characteristic = await service.getCharacteristic(NOTIFY_UUID);
+    characteristic.addEventListener('characteristicvaluechanged', onNotify);
+    await characteristic.startNotifications();
+    setConn(`接続済み（${device.name}）`, 'ok');
+    log(`接続：${device.name}。受信を開始しました`);
+    $('btnConnect').disabled = true;
+    $('btnDisconnect').disabled = false;
+    $('btnStart').disabled = false;
+  } catch (e) {
+    setConn('未接続', 'ng');
+    log(`接続失敗：${e.message}`);
+  }
+}
+
+// 切断ボタン：購読を止めて切断する
+async function disconnect() {
+  try { if (characteristic) await characteristic.stopNotifications(); } catch (e) { /* 切断済みなら無視 */ }
+  if (device && device.gatt.connected) device.gatt.disconnect();
+}
+
+// 切断されたとき（ボタン・電波切れ・電源断のいずれも）
+function onDisconnected() {
+  setConn('切断', 'ng');
+  log('切断されました' + (recording ? '（計測中。取りこぼしとして扱われます）' : ''));
+  $('btnConnect').disabled = false;
+  $('btnDisconnect').disabled = true;
+  if (!recording) $('btnStart').disabled = true;
+}
+
+// 接続状態の表示を更新する
+function setConn(text, cls) {
+  const el = $('connStatus');
+  el.textContent = text;
+  el.className = 'status ' + cls;
+}
+
+// ================= 受信 =================
+// Notify を1件受け取るたびに呼ばれる。到着時刻を記録し、パケットを解読して集計する
+function onNotify(ev) {
+  const arrival = performance.now();   // 到着時刻 [ms]（単調増加の高分解能時計）
+  rxTotal++;
+  if (!recording) return;
+
+  const dv = ev.target.value;
+  if (dv.byteLength !== PACKET_BYTES) {
+    stats.badLen++;
+    if (stats.badLen <= 5) log(`長さ異常：${dv.byteLength} バイト（期待 ${PACKET_BYTES}）`);
+    return;
+  }
+  const p = {
+    seq:       dv.getUint16(0, true),
+    tMs:       dv.getUint32(2, true),
+    pos:       dv.getInt16(6, true),
+    speed:     dv.getInt16(8, true),
+    current:   dv.getInt16(10, true),
+    torque:    dv.getInt16(12, true),
+    flags:     dv.getUint8(14),
+    interval:  dv.getUint8(15),
+    notifyUs:  dv.getUint16(16, true),
+    readUs:    dv.getUint16(18, true),
+  };
+
+  // 通し番号の連続性（uint16 で周回）
+  if (stats.lastSeq !== null) {
+    const gap = (p.seq - stats.lastSeq) & 0xFFFF;
+    if (gap === 0) stats.dup++;
+    else if (gap >= SEQ_RESYNC) { stats.resync++; log(`seq が大きく飛びました（${stats.lastSeq}→${p.seq}）。再同期として扱います`); }
+    else stats.lost += gap - 1;
+  }
+  stats.lastSeq = p.seq;
+
+  // 到着間隔の最大
+  if (stats.lastArrival !== null) {
+    const g = arrival - stats.lastArrival;
+    if (g > stats.maxGapMs) stats.maxGapMs = g;
+  }
+  stats.lastArrival = arrival;
+
+  stats.count++;
+  if (p.flags & 0x01) stats.servoCount++;
+  if (p.flags & 0x02) stats.readErr++;
+  if (p.notifyUs > stats.maxNotifyUs) stats.maxNotifyUs = p.notifyUs;
+  if (p.readUs > stats.maxReadUs) stats.maxReadUs = p.readUs;
+  stats.intervalMs = p.interval;
+
+  // d = PC到着時刻 − デバイス時刻（両者の時計の差＋無線の遅れ）
+  rows.push({ pcMs: arrival - recStartPc, d: arrival - p.tMs, ...p });
+}
+
+// ================= 計測の開始・停止 =================
+function startRec() {
+  rows = [];
+  resetStats();
+  recStartPc = performance.now();
+  recStartDate = new Date();
+  recording = true;
+  $('btnStart').disabled = true;
+  $('btnStop').disabled = false;
+  $('btnSave').disabled = true;
+  log('計測開始');
+}
+
+function stopRec() {
+  recording = false;
+  $('btnStart').disabled = !(device && device.gatt.connected);
+  $('btnStop').disabled = true;
+  $('btnSave').disabled = rows.length === 0;
+  render();
+  log(`計測停止：${rows.length} 件`);
+}
+
+// ================= 解析 =================
+// 配列のパーセンタイル（p: 0〜100）
+function percentile(sorted, p) {
+  if (sorted.length === 0) return NaN;
+  const i = Math.min(sorted.length - 1, Math.max(0, Math.round((p / 100) * (sorted.length - 1))));
+  return sorted[i];
+}
+
+// 下側包絡線の解析：デバイス時刻で BLOCK_MS ごとに区切り、各区間の d の最小値を取り、
+// 最小値の点列に直線を当てはめる（最小二乗）。
+//   傾き → 時計のずれ [ppm]
+//   当てはめ残差 → 包絡線のばらつき（無線だけで時刻をそろえたときの誤差の目安）
+function envelopeAnalysis() {
+  if (rows.length < 2) return null;
+  const t0 = rows[0].tMs;
+  const blocks = new Map();
+  for (const r of rows) {
+    const k = Math.floor((r.tMs - t0) / BLOCK_MS);
+    const b = blocks.get(k);
+    if (!b || r.d < b.d) blocks.set(k, { t: r.tMs - t0, d: r.d });
+  }
+  const pts = [...blocks.values()].sort((a, b) => a.t - b.t);
+  if (pts.length < 3) return { pts, slope: NaN, icpt: NaN, resRms: NaN, resMax: NaN };
+  const n = pts.length;
+  const mt = pts.reduce((s, p) => s + p.t, 0) / n;
+  const md = pts.reduce((s, p) => s + p.d, 0) / n;
+  let sxy = 0, sxx = 0;
+  for (const p of pts) { sxy += (p.t - mt) * (p.d - md); sxx += (p.t - mt) ** 2; }
+  const slope = sxy / sxx;              // ms/ms
+  const icpt = md - slope * mt;
+  let ss = 0, mx = 0;
+  for (const p of pts) {
+    const e = p.d - (icpt + slope * p.t);
+    ss += e * e; mx = Math.max(mx, Math.abs(e));
+  }
+  return { pts, slope, icpt, resRms: Math.sqrt(ss / n), resMax: mx };
+}
+
+// 遅れの基準線を返す関数を作る。包絡線の直線（時計のずれを補正済み）が使えればそれを、
+// 区間が足りなければ全体の最小値を基準にする。戻り値 f(r) は行 r の基準値 [ms]
+function makeBaseline(env) {
+  if (env && Number.isFinite(env.slope)) {
+    const t0 = rows[0].tMs;
+    return r => env.icpt + env.slope * (r.tMs - t0);
+  }
+  const m = minD(rows);
+  return () => m;
+}
+
+// 全体の集計値をまとめて返す（画面表示と要約CSVで共用）
+function summarize() {
+  if (!stats || rows.length === 0) return null;
+  const env = envelopeAnalysis();
+  const base = makeBaseline(env);
+  const rel = rows.map(r => r.d - base(r)).sort((a, b) => a - b);
+  const durS = (rows[rows.length - 1].pcMs - rows[0].pcMs) / 1000;
+  const expected = stats.count + stats.lost;
+  return {
+    durS, count: stats.count, lost: stats.lost, dup: stats.dup, resync: stats.resync, badLen: stats.badLen,
+    lossRate: expected ? stats.lost / expected * 100 : 0,
+    rateHz: durS > 0 ? stats.count / durS : 0,
+    intervalMs: stats.intervalMs,
+    mode: stats.servoCount > 0 ? 'SERVO' : 'DUMMY',
+    readErr: stats.readErr, maxNotifyUs: stats.maxNotifyUs, maxReadUs: stats.maxReadUs,
+    maxGapMs: stats.maxGapMs,
+    relMed: percentile(rel, 50), relP95: percentile(rel, 95), relP99: percentile(rel, 99), relMax: rel[rel.length - 1],
+    driftPpm: env ? env.slope * 1e6 : NaN,
+    envRms: env ? env.resRms : NaN, envMax: env ? env.resMax : NaN, envBlocks: env ? env.pts.length : 0,
+  };
+}
+
+// ================= 表示 =================
+// 配列の d の最小値（大きな配列でもスタックを使わないようループで求める）
+function minD(arr) {
+  let m = Infinity;
+  for (const r of arr) if (r.d < m) m = r.d;
+  return m;
+}
+
+const fmt = (v, d = 1) => (v === undefined || Number.isNaN(v)) ? '—' : Number(v).toFixed(d);
+
+// 結果表とグラフを更新する
+function render() {
+  $('rxCount').textContent = stats ? stats.count : 0;
+  $('elapsed').textContent = recording ? Math.floor((performance.now() - recStartPc) / 1000) : ($('elapsed').textContent);
+  const s = summarize();
+  const body = $('resultBody');
+  if (!s) { body.innerHTML = '<tr><td class="l" colspan="3">計測開始後に表示されます</td></tr>'; drawChart(); return; }
+  const okNg = (cond) => cond ? 'ok' : 'ng';
+  const items = [
+    ['モード／送信周期', `${s.mode} ／ ${s.intervalMs} ms`, '', 'デバイス側の設定'],
+    ['受信数（実効レート）', `${s.count}（${fmt(s.rateHz, 1)} Hz）`, '', `計測 ${fmt(s.durS, 0)} 秒`],
+    ['取りこぼし', `${s.lost}（${fmt(s.lossRate, 2)} %）`, okNg(s.lost === 0), '0 が目標。seq の飛びから計算'],
+    ['重複／再同期／長さ異常', `${s.dup} ／ ${s.resync} ／ ${s.badLen}`, okNg(s.dup + s.resync + s.badLen === 0), 'いずれも 0 が正常'],
+    ['到着間隔の最大', `${fmt(s.maxGapMs, 1)} ms`, '', 'まとめて届くと小さい間隔と大きい間隔が交互になる'],
+    ['遅れ（中央値／95%／99%／最大）', `${fmt(s.relMed)} ／ ${fmt(s.relP95)} ／ ${fmt(s.relP99)} ／ ${fmt(s.relMax)} ms`, '', '時計のずれを補正し、最小の遅れを 0 とした相対値'],
+    ['時計のずれ', `${fmt(s.driftPpm, 0)} ppm`, '', `デバイスと PC の時計の進み方の差（区間 ${s.envBlocks} 個から推定）`],
+    ['包絡線のばらつき（RMS／最大）', `${fmt(s.envRms, 2)} ／ ${fmt(s.envMax, 2)} ms`, okNg(s.envMax <= 20), '無線だけで時刻をそろえたときの誤差の目安。20 ms 以下なら①②の解析に足りる見込み'],
+    ['デバイス：送信1回の最大', `${s.maxNotifyUs} µs`, okNg(s.maxNotifyUs < 5000), 'writeValue の所要時間。大きいとループが止まっている'],
+    ['デバイス：読み取りの最大／エラー', `${s.maxReadUs} µs ／ ${s.readErr}`, s.mode === 'SERVO' ? okNg(s.readErr === 0) : '', 'サーボモードのみ'],
+  ];
+  body.innerHTML = items.map(([k, v, cls, note]) =>
+    `<tr><td class="l">${k}</td><td class="${cls}">${v}</td><td class="l hint">${note}</td></tr>`).join('');
+  drawChart();
+}
+
+// 遅れの推移を描く（点＝各パケット、赤線＝区間ごとの最小値）
+function drawChart() {
+  const cv = $('chart'), ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height, L = 44, B = 20;
+  ctx.clearRect(0, 0, W, H);
+  if (rows.length < 2) return;
+  const env = envelopeAnalysis();
+  const base = makeBaseline(env);
+  const tMax = Math.max(1, rows[rows.length - 1].pcMs / 1000);
+  const rel = rows.map(r => r.d - base(r));
+  const yMax = Math.max(10, percentile([...rel].sort((a, b) => a - b), 99) * 1.2);
+  const x = t => L + (W - L - 6) * (t / tMax);
+  const y = v => (H - B) - (H - B - 6) * Math.min(v, yMax) / yMax;
+  ctx.strokeStyle = '#d9e2ec'; ctx.fillStyle = '#616e7c'; ctx.font = '11px sans-serif';
+  for (let i = 0; i <= 4; i++) {
+    const v = yMax * i / 4;
+    ctx.beginPath(); ctx.moveTo(L, y(v)); ctx.lineTo(W, y(v)); ctx.stroke();
+    ctx.fillText(v.toFixed(0), 4, y(v) + 4);
+  }
+  ctx.fillText(`${tMax.toFixed(0)} s`, W - 34, H - 4);
+  ctx.fillStyle = 'rgba(37,99,235,0.35)';
+  for (let i = 0; i < rows.length; i++) ctx.fillRect(x(rows[i].pcMs / 1000), y(rel[i]) - 1, 2, 2);
+  if (env && env.pts.length > 1) {
+    // 包絡線の点はデバイス時刻基準なので、先頭パケットの対応を使って横軸（PC時刻）に写す
+    const t0pc = rows[0].pcMs / 1000;
+    ctx.strokeStyle = '#b91c1c'; ctx.lineWidth = 1.5; ctx.beginPath();
+    env.pts.forEach((p, i) => {
+      const px = x(t0pc + p.t / 1000), py = y(p.d - base({ tMs: rows[0].tMs + p.t }));
+      i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
+    });
+    ctx.stroke(); ctx.lineWidth = 1;
+  }
+}
+
+// ================= 保存 =================
+// 日時から YYYYMMDD_HHMMSS を作る
+function stamp(d) {
+  const z = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+}
+
+// 文字列をファイルとしてダウンロードさせる
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// データ CSV と要約 CSV を保存する
+function saveCsv() {
+  if (rows.length === 0) return;
+  const base = `ble_notify_${stamp(recStartDate)}`;
+  const baseLine = makeBaseline(envelopeAnalysis());
+  const head = 'pc_ms,seq,t_ms,pos_deg,speed_deg_s,current_mA,torque_mNm,servo,read_err,interval_ms,prev_notify_us,read_us,delay_rel_ms';
+  const lines = rows.map(r => [
+    r.pcMs.toFixed(2), r.seq, r.tMs, (r.pos / POS_SCALE).toFixed(2), (r.speed / SPEED_SCALE).toFixed(1),
+    r.current, r.torque, r.flags & 1, (r.flags >> 1) & 1, r.interval, r.notifyUs, r.readUs, (r.d - baseLine(r)).toFixed(2),
+  ].join(','));
+  download(`${base}_data.csv`, [head, ...lines].join('\n') + '\n');
+
+  const s = summarize();
+  const sum = [
+    'item,value',
+    `start,${recStartDate.toISOString()}`,
+    `user_agent,"${navigator.userAgent}"`,
+    ...Object.entries(s).map(([k, v]) => `${k},${typeof v === 'number' ? (Number.isInteger(v) ? v : v.toFixed(3)) : v}`),
+  ];
+  download(`${base}_summary.csv`, sum.join('\n') + '\n');
+  log(`保存：${base}_data.csv ／ ${base}_summary.csv`);
+}
+
+// ================= 初期化 =================
+if (!navigator.bluetooth) {
+  $('unsupported').classList.remove('hidden');
+  $('btnConnect').disabled = true;
+}
+$('btnConnect').addEventListener('click', connect);
+$('btnDisconnect').addEventListener('click', disconnect);
+$('btnStart').addEventListener('click', startRec);
+$('btnStop').addEventListener('click', stopRec);
+$('btnSave').addEventListener('click', saveCsv);
+resetStats();
+render();
+setInterval(() => { if (recording) render(); }, RENDER_MS);
+</script>
+</body>
+</html>

@@ -13,10 +13,21 @@
        BLEプロトコル（ファームと必ず一致させること）：
          byte[0] = モード： 0x01=単純反復 / 0x02=アシスト / 0x00=停止(IDLE)
            0x01: [palmarPower, dorsalPower, offset, t1, a1abs, t2, a2abs]  計8B
-           0x02: [dorsiEnd(+), palmarEnd(-), passivePower%]                計4B
+           0x02: [dorsiEnd(+), palmarEnd(-), palmarPower%, dorsalPower%]   計5B
            0x00: なし                                                      計1B
          ※ a1abs/a2abs は中心オフセット基準の絶対角度（掌屈=負, 背屈=正）。
             現行アプリ wrist_rehab.html の7バイト仕様に先頭モードバイトを足したもの。
+
+       筋電測定（オプション、2026-12-16 追加・同日 UI 改修）：
+         PC 版 Chrome/Edge のときだけ、見出し「動作制御」の切替の横に、見出し「計測」を付けて「筋電測定」ボタンを出す（動作モードの一つと
+         誤解されないよう見出しを分ける。スマホ・タブレットでは出さない＝従来どおり）。
+         筋電測定の画面は「デバイスに送ってある設定のまま筋電を測る画面」で、ここからは設定を送らない（停止ボタンは常に表示）。
+         BITalino（BT 版、Web Serial、1000Hz）と、デバイスの送り返し（BLE Notify、NOTIFY_UUID）を同時に受け、
+         共通の PC の時計で bitalino / device / rtc の CSV と meta.json を保存する（eval/EmgSyncTest/emgsync_analyze.py で解析）。
+         デバイスへの購読（subscribe）は「筋電測定の画面を開いている間」と「記録中」だけ行う（現在の動作の表示に使う）。
+         ファームは購読中だけ送るので、筋電測定を使わないときの動作は従来と同じ。記録中は他の画面に移っても記録を続ける。
+         送り返しのパケット（D/M/E/R）は PMX_DualMode_BLE.ino 冒頭の表と一致させること。
+         BITalino の解読部分（CORE）は emg_sync_test.html / bitalino_test.html と同一（node で単体テスト済み）。
       ===============================================================
     -->
     <style>
@@ -104,9 +115,28 @@
             font-size: 1.0em; font-weight: bold; color: #666; cursor: pointer;
             background: #fff; transition: background 0.2s, color 0.2s; user-select: none;
         }
-        .mode-toggle label:first-of-type { border-right: 2px solid #ced4da; }
+        .mode-toggle label + input + label { border-left: 2px solid #ced4da; }   /* ボタンの間の仕切り線 */
         .mode-toggle input#modeSimple:checked + label { background: #007bff; color: #fff; }
         .mode-toggle input#modeAssist:checked + label { background: #6f42c1; color: #fff; }
+
+        /* 「動作制御」の切替と「計測」の筋電測定ボタンを、それぞれ見出し付きで横に並べる */
+        .mode-bar   { display: flex; align-items: flex-end; gap: 24px; }
+        .mode-group { flex: 2; min-width: 0; }
+        .emg-group  { flex: 1; min-width: 0; }
+        .emg-group.hidden { display: none; }
+        .emg-toggle { border-radius: 50px; overflow: hidden; border: 2px solid #d63384; }
+        .emg-toggle input[type="radio"] { display: none; }
+        .emg-toggle label {
+            display: block; text-align: center; margin: 0; padding: 12px 8px;
+            font-size: 1.0em; font-weight: bold; color: #d63384; cursor: pointer;
+            background: #fff; transition: background 0.2s, color 0.2s; user-select: none;
+        }
+        .emg-toggle input#modeEmg:checked + label { background: #d63384; color: #fff; }
+        /* 記録中の目印は、ボタンの高さを変えないよう同じ行に出す（例「筋電測定 ● 0:42」） */
+        .emg-toggle label { white-space: nowrap; }
+        .emg-toggle .rec-badge { margin-left: 6px; font-size: 0.85em; color: #dc3545; font-weight: bold; font-variant-numeric: tabular-nums; }
+        .emg-toggle input#modeEmg:checked + label .rec-badge { color: #fff; }
+        .emg-toggle .rec-badge.hidden { display: none; }
 
         .hidden { display: none; }
 
@@ -143,6 +173,26 @@
         .log-entry.error   .log-text { color: #dc3545; font-weight: bold; }
         .log-entry.connect .log-text { color: #007bff; }
         .status-badge { background: #eee; padding: 2px 8px; border-radius: 4px; font-size: 0.8em; margin-left: 10px; }
+
+        /* ===== 筋電測定（オプション）：ページ共通のボタン・入力の見た目をこの画面の中だけ上書きする ===== */
+        .card.emg { border-left: 5px solid #d63384; }
+        #emgSection .emg-now { font-size: 1.0em; font-weight: bold; padding: 8px 12px; border-radius: 4px; background: #f8f9fa; color: #444; }
+        #emgSection .emg-now.run  { background: #fdeaf3; color: #9d174d; }
+        #emgSection .emg-now.idle { background: #f1f3f5; color: #666; }
+        #emgSection .emg-now.ng   { background: #f8d7da; color: #721c24; }
+        #emgSection .emg-live { display: flex; flex-wrap: wrap; gap: 6px 22px; margin: 10px 2px 2px; font-size: 0.9em; color: #555; }
+        #emgSection .emg-live b { font-size: 1.1em; color: #333; font-variant-numeric: tabular-nums; }
+        #emgSection .emg-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 8px 0; font-size: 0.9em; }
+        #emgSection button { width: auto; padding: 8px 14px; font-size: 14px; border-radius: 8px; background: #fff;
+                             color: #d63384; border: 1px solid #d63384; box-shadow: none; transform: none; }
+        #emgSection button.primary { background: #d63384; color: #fff; }
+        #emgSection button:disabled { opacity: .4; background: #fff; color: #d63384; cursor: not-allowed; }
+        #emgSection button.primary:disabled { background: #d63384; color: #fff; }
+        #emgSection label { display: inline-flex; align-items: center; gap: 4px; font-weight: normal; color: #333; margin: 0 10px 4px 0; font-size: 0.9em; }
+        #emgSection input[type="text"] { width: 8.5em; padding: 4px 6px; font-size: 13px; border: 1px solid #ddd; border-radius: 4px; }
+        #emgSection .ok { color: #15803d; font-weight: bold; }
+        #emgSection .ng { color: #b91c1c; font-weight: bold; }
+        #emgWave { width: 100%; height: 200px; border: 1px solid #ddd; border-radius: 6px; background: #fff; margin-top: 6px; }
     </style>
 </head>
 <body>
@@ -156,13 +206,29 @@
     </div>
 
     <!-- ===== モード選択 ===== -->
+    <!-- 1枚のカードに、見出し「動作制御」の切替と見出し「計測」の筋電測定ボタンを並べる
+         （見出しを1つだけにするとカード全体の題名に見え、筋電測定も動作モードの一つと読めるため、両方に見出しを付ける） -->
     <div class="card mode-select">
-        <p class="mode-heading">動作モード</p>
-        <div class="mode-toggle">
-            <input type="radio" id="modeSimple" name="opmode" value="simple" checked onchange="onModeChange()">
-            <label for="modeSimple">単純反復モード</label>
-            <input type="radio" id="modeAssist" name="opmode" value="assist" onchange="onModeChange()">
-            <label for="modeAssist">アシストモード</label>
+        <div class="mode-bar">
+            <!-- 動作制御（デバイスの動かし方）：単純反復／アシスト -->
+            <div class="mode-group">
+                <p class="mode-heading">動作制御</p>
+                <div class="mode-toggle">
+                    <input type="radio" id="modeSimple" name="opmode" value="simple" checked onchange="onModeChange()">
+                    <label for="modeSimple">単純反復モード</label>
+                    <input type="radio" id="modeAssist" name="opmode" value="assist" onchange="onModeChange()">
+                    <label for="modeAssist">アシストモード</label>
+                </div>
+            </div>
+            <!-- 筋電測定（動作モードではなく、今の動作のまま測る画面）。同じ name の radio なので3つのうち1つだけ選ばれる。
+                 PC 版 Chrome/Edge のときだけ表示（下の筋電測定の script が hidden を外す） -->
+            <div class="emg-group hidden" id="emgGroup">
+                <p class="mode-heading">計測</p>
+                <div class="emg-toggle">
+                    <input type="radio" id="modeEmg" name="opmode" value="emg" onchange="onModeChange()">
+                    <label for="modeEmg">筋電測定<span id="emgRecBadge" class="rec-badge hidden">●</span></label>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -292,6 +358,48 @@
 
     </div><!-- /assistPanel -->
 
+    <!-- =============================================================
+         筋電測定（オプション）：モード切替の「筋電測定」を選んだときだけ表示（PC 版 Chrome/Edge のみ）
+         「デバイスに送ってある設定のまま筋電を測る画面」。ここからは設定を送らない
+         ============================================================= -->
+    <div id="emgSection" class="hidden">
+
+        <!-- ① 現在の動作（デバイスからの送り返しで表示） -->
+        <div class="card emg">
+            <h3>現在の動作</h3>
+            <div id="emgNow" class="emg-now">—</div>
+            <div class="emg-live">
+                <span>角度 <b id="emgNowPos">—</b></span>
+                <span>トルク <b id="emgNowTq">—</b></span>
+                <span>段階 <b id="emgNowPhase">—</b></span>
+            </div>
+        </div>
+
+        <!-- ② BITalino の接続とチャンネル -->
+        <div class="card emg">
+            <h3>BITalino</h3>
+            <div class="emg-row">
+                <button id="emgBtConnect" class="primary">接続</button>
+                <button id="emgBtDisconnect" disabled>切断</button>
+                <span>状態：<b id="emgBtConn">未接続</b></span>
+            </div>
+            <div class="emg-row" id="emgChRow"></div>
+        </div>
+
+        <!-- ③ 記録 -->
+        <div class="card emg">
+            <h3>記録</h3>
+            <div class="emg-row">
+                <button id="emgStart" class="primary" disabled>● 記録開始</button>
+                <button id="emgStop" disabled>■ 記録停止</button>
+                <button id="emgSave" disabled>保存</button>
+                <span>経過 <b id="emgElapsed">0</b> 秒</span>
+            </div>
+            <canvas id="emgWave"></canvas>
+        </div>
+
+    </div><!-- /emgSection -->
+
     <button id="sendBtn" onclick="sendMotionData()" disabled>設定を送信して開始 ▶</button>
     <button id="stopBtn" onclick="sendStop()" disabled>■ 停止（脱力）</button>
 
@@ -315,13 +423,25 @@
         let bleDevice = null;
         let bleCharacteristic = null;
 
-        // 現在選択中のモード（"simple" / "assist"）
+        // 最後に選んだ動作モード（"simple" / "assist"）。筋電測定の画面を開いている間もこれを保つ
+        let lastMotionMode = "simple";
+
+        // 現在選択中の動作モード（"simple" / "assist"）。
+        // 「筋電測定」は画面の切替であって動作モードではないため、選択中でも最後の動作モードを返す
         function currentMode() {
-            return document.querySelector('input[name="opmode"]:checked').value;
+            const v = document.querySelector('input[name="opmode"]:checked').value;
+            return v === "emg" ? lastMotionMode : v;
         }
 
         // ページ読み込み時にフィードバック表示を初期化する
-        window.addEventListener("DOMContentLoaded", () => { onModeChange(); });
+        window.addEventListener("DOMContentLoaded", () => {
+            // 筋電測定が使えない端末で、ブラウザが前回の選択（筋電測定）を復元した場合は単純反復に戻す
+            if (document.getElementById("modeEmg").checked &&
+                document.getElementById("emgGroup").classList.contains("hidden")) {
+                document.getElementById("modeSimple").checked = true;
+            }
+            onModeChange();
+        });
 
         // -------------------------------------------------------
         // ログ出力（type: 'info'=灰 / 'connect'=青 / 'success'=緑 / 'error'=赤）
@@ -347,12 +467,18 @@
         }
 
         // =======================================================
-        //  モード切替：表示パネルと送信ボタンの見た目を切り替える
+        //  モード切替：表示パネルと送信ボタンの見た目を切り替える（デバイスには何も送らない）
+        //  「筋電測定」を選んだときは、入力パネルと送信ボタンを隠して筋電測定の画面を出す（停止ボタンは常に表示）
         // =======================================================
         function onModeChange() {
+            const v = document.querySelector('input[name="opmode"]:checked').value;
+            const isEmg = v === "emg";
+            if (!isEmg) lastMotionMode = v;
             const isAssist = currentMode() === "assist";
-            document.getElementById("simplePanel").classList.toggle("hidden", isAssist);
-            document.getElementById("assistPanel").classList.toggle("hidden", !isAssist);
+            document.getElementById("simplePanel").classList.toggle("hidden", isEmg || isAssist);
+            document.getElementById("assistPanel").classList.toggle("hidden", isEmg || !isAssist);
+            document.getElementById("sendBtn").classList.toggle("hidden", isEmg);
+            if (window.emgOnViewChange) window.emgOnViewChange(isEmg);   // 筋電測定の画面の表示・購読を切り替える
 
             const sendBtn = document.getElementById("sendBtn");
             if (isAssist) {
@@ -494,6 +620,8 @@
                 const server  = await bleDevice.gatt.connect();
                 const service = await server.getPrimaryService(SERVICE_UUID);
                 bleCharacteristic = await service.getCharacteristic(CHAR_UUID);
+                // 筋電記録（オプション）に送り返し口を知らせる（失敗しても操作には影響させない）
+                if (window.emgOnDeviceConnected) { try { await window.emgOnDeviceConnected(service, bleDevice); } catch (e) { /* 無視 */ } }
 
                 document.getElementById("status").innerText   = "接続済み";
                 document.getElementById("status").style.color = "green";
@@ -620,7 +748,886 @@
 
             bleDevice         = null;
             bleCharacteristic = null;
+            if (window.emgOnDeviceDisconnected) window.emgOnDeviceDisconnected();   // 筋電記録（オプション）へ通知
         }
+    </script>
+    <script>
+    // =================================================================
+    //  筋電記録（オプション）。ページ本体（上の script）とは独立させ、接続・切断の通知だけを受ける。
+    //  BITalino の通信の取り決めの出典（2026-12-15 確認。詳細は bitalino_test.html 冒頭）：
+    //    py = 公式 Python API bitalino.py、fw = 公式 MCU ファーム firmware-bitalino-revolution
+    //    - 115200bps（py:117）。各コマンドの前に 100ms 待つ（py:251）
+    //    - バージョン 0x07（py:530-539）。接続直後は 0xFF（fw uart.c:67-68,122,127）
+    //    - 周波数 (code<<6)|0x03（py:174-202）。開始 0x01|(1<<(2+i))（py:204-209）。停止 0x00（fw uart.c:127）
+    //    - EMG(mV) = (ADC/2^n − 0.5)×3.3/1009×1000（docs/筋電同時記録_設計検討.md §1.3）
+    // =================================================================
+    (function () {
+    'use strict';
+
+// ==CORE-BEGIN==（BITalino の解読部分。bitalino_test.html と同一。node でも単体テストできるよう、DOM に触れない）
+const SPP_UUID = '00001101-0000-1000-8000-00805f9b34fb';   // シリアルポートプロファイル
+const RATE_CODE = { 1000: 3, 100: 2, 10: 1, 1: 0 };          // py:174-182
+
+// フレーム長 [バイト]（py:473-476）
+function frameLen(n) {
+  return n <= 4 ? Math.ceil((12 + 10 * n) / 8) : Math.ceil((52 + 6 * (n - 4)) / 8);
+}
+
+// CRC4 が合っているか（py:482-491）。最終バイトの下位4bitを0にして全ビットを流す
+function crc4ok(buf, off, len) {
+  let x = 0;
+  for (let i = 0; i < len; i++) {
+    let b = buf[off + i];
+    if (i === len - 1) b &= 0xF0;
+    for (let bit = 7; bit >= 0; bit--) {
+      x = (x << 1) & 0x1F;            // 判定に使うのは bit4 以下だけなので上位は捨ててよい
+      if (x & 0x10) x ^= 0x03;
+      x ^= (b >> bit) & 0x01;
+    }
+  }
+  return (buf[off + len - 1] & 0x0F) === (x & 0x0F);
+}
+
+// 1フレームを解読（py:492-514）。vals は長さ n（番号の小さいチャンネルから順）
+function decodeFrame(buf, off, len, n, vals) {
+  const B = (k) => buf[off + len - k];   // 後ろから k 番目
+  const b1 = B(1), b2 = B(2);
+  const seq = b1 >> 4;
+  const dig = (b2 >> 4) & 0x0F;          // bit3..0 = I1, I2, O1, O2
+  if (n > 0) vals[0] = ((b2 & 0x0F) << 6) | (B(3) >> 2);
+  if (n > 1) vals[1] = ((B(3) & 0x03) << 8) | B(4);
+  if (n > 2) vals[2] = (B(5) << 2) | (B(6) >> 6);
+  if (n > 3) vals[3] = ((B(6) & 0x3F) << 4) | (B(7) >> 4);
+  if (n > 4) vals[4] = ((B(7) & 0x0F) << 2) | (B(8) >> 6);
+  if (n > 5) vals[5] = B(8) & 0x3F;
+  return { seq, dig };
+}
+
+// バイト列からフレームを切り出す。区切りを見失ったら、3 フレーム続けて CRC と番号が合う位置を探す。
+// 限界：BITalino のデータに 1 バイトの欠けや混入があると、1 バイトずれた位置に「CRC も番号も偶然そろう」偽のフレームが
+// 約 1/16〜1/256 の確率で現れ、値の誤ったサンプルが 1 つ混ざりうる（CRC が 4bit しかないため）。
+// そこで区切りを取り直した直後の 1 フレームに印（resync）を付ける。解析では「resync=1 の行とその直前の行」を除く
+// （node での試験：3 種類の壊し方×6 通りのチャンネル数×300 回で、誤った値はすべてこの 2 行に収まった）
+class FrameParser {
+  constructor(n, onFrame) {
+    this.n = n; this.len = frameLen(n); this.onFrame = onFrame;
+    this.buf = new Uint8Array(0);
+    this.synced = false; this.lastSeq = -1; this.index = -1;
+    this.frames = 0; this.lost = 0; this.syncLoss = 0; this.skipped = 0;
+    this.flagNext = false;                       // 次に受け入れるフレームが「区切りを取り直した直後」か
+    this.vals = new Uint16Array(6);
+  }
+  // 3 フレーム続けて CRC が合い、番号が 1 ずつ増えるか
+  _goodRun(buf, pos) {
+    const L = this.len;
+    if (pos + 3 * L > buf.length) return null;   // データ不足（判定保留）
+    for (let k = 0; k < 3; k++) if (!crc4ok(buf, pos + k * L, L)) return false;
+    const s0 = buf[pos + L - 1] >> 4, s1 = buf[pos + 2 * L - 1] >> 4, s2 = buf[pos + 3 * L - 1] >> 4;
+    return ((s0 + 1) & 15) === s1 && ((s1 + 1) & 15) === s2;
+  }
+  push(chunk, arrival) {
+    let buf;
+    if (this.buf.length) { buf = new Uint8Array(this.buf.length + chunk.length); buf.set(this.buf); buf.set(chunk, this.buf.length); }
+    else buf = chunk;
+    const L = this.len;
+    let pos = 0, got = 0;
+    while (pos + L <= buf.length) {
+      if (!this.synced) {
+        const r = this._goodRun(buf, pos);
+        if (r === null) break;
+        if (!r) { pos++; this.skipped++; continue; }
+        this.synced = true;
+        if (this.frames > 0) this.flagNext = true;   // 計測の最初の同期は印を付けない
+      }
+      if (!crc4ok(buf, pos, L)) { this.synced = false; this.syncLoss++; continue; }
+      // 次のフレームの CRC も合うときだけ受け入れる（区切りのずれた偽のフレームが、番号まで偶然そろって通る 1/256 を防ぐ）。
+      // 次が壊れていた場合は今のフレームも捨てる（取りこぼしとして数えられるので、誤った値が混ざるよりよい）
+      if (pos + 2 * L > buf.length) break;           // 次のフレームが届くまで待つ
+      if (!crc4ok(buf, pos + L, L)) { this.synced = false; this.syncLoss++; continue; }
+      // 番号が予想（前＋1）と違うときは、区切りのずれた偽のフレームが偶然 CRC を通った可能性がある（CRC4 は 1/16 で一致）。
+      // その番号を信じるとサンプル番号が最大 15 ずれるので、ここから 3 フレーム続けて正しいときだけ受け入れる
+      if (this.lastSeq >= 0 && (buf[pos + L - 1] >> 4) !== ((this.lastSeq + 1) & 15)) {
+        const r = this._goodRun(buf, pos);
+        if (r === null) break;                       // 判定に足りるデータが来るまで待つ
+        if (!r) { this.synced = false; this.syncLoss++; continue; }
+      }
+      const { seq, dig } = decodeFrame(buf, pos, L, this.n, this.vals);
+      let gap = 0;
+      if (this.lastSeq >= 0) gap = (seq - this.lastSeq - 1 + 16) & 15;
+      this.lost += gap;
+      this.index += 1 + gap;
+      this.lastSeq = seq;
+      this.frames++; got++;
+      const resync = this.flagNext; this.flagNext = false;
+      this.onFrame(this.index, seq, dig, this.vals, arrival, gap, resync);
+      pos += L;
+    }
+    this.buf = buf.slice(pos);
+    return got;
+  }
+}
+
+// EMG の電圧換算 [mV]（n=10。5・6 番目のチャンネルは 6bit なので n=6）
+function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000; }
+// ==CORE-END==
+
+    // ==DEVCORE-BEGIN==（デバイスの送り返しパケットの解読。PMX_DualMode_BLE.ino 冒頭の表と一致させる。DOM に触れない）
+    const DEV_NOTIFY_UUID = 'd9752475-1c94-488e-a0be-5cb5528b3384';   // 送り返し（PMX_EmgSyncTest と同じ UUID）
+    const POS_SCALE   = 100;            // 位置 0.01°単位 → 度
+    const SPEED_SCALE = 10;             // 速度 0.1°/s単位 → °/s
+    const SEQ_RESYNC  = 1000;           // seq の飛びがこれ以上なら取りこぼしではなく再同期とみなす
+    const MODE_NAMES  = { 0: '停止', 1: '単純反復', 2: 'アシスト' };
+    const MODE_KEYS   = { 0: 'idle', 1: 'simple', 2: 'assist' };
+    const EVENT_NAMES = { 1: 'SESSION', 2: 'HALT', 3: 'MODE_START', 4: 'IDLE', 5: 'CENTERING' };
+    // フェーズの名前（モードごと）。単純反復は motionPhase、アシストは assistState（S0〜S4）
+    const PHASE_NAMES = {
+        1: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路' },
+        2: { 0: '待機', 1: '随意', 2: '伸張', 3: '保持', 4: '復帰' },
+    };
+
+    // 1 パケットを解読する（dv は DataView）。先頭 1 バイトが種類。長さが合わなければ null
+    function decodeDevPacket(dv) {
+        const n = dv.byteLength;
+        if (n < 1) return null;
+        const type = String.fromCharCode(dv.getUint8(0));
+        if (type === 'D' && n === 20) return {
+            type, mode: dv.getUint8(1), seq: dv.getUint16(2, true), tMs: dv.getUint32(4, true),
+            cycle: dv.getUint16(8, true), phase: dv.getUint8(10),
+            pos: dv.getInt16(11, true), speed: dv.getInt16(13, true), torque: dv.getInt16(15, true), current: dv.getInt16(17, true),
+            prevNotifyMs: dv.getUint8(19),
+        };
+        if (type === 'M' && n === 19) return {
+            type, mode: dv.getUint8(1), palmarPower: dv.getUint8(2), dorsalPower: dv.getUint8(3), offsetAngle: dv.getInt8(4),
+            t1: dv.getUint8(5), a1: dv.getInt8(6), t2: dv.getUint8(7), a2: dv.getInt8(8),
+            tMs: dv.getUint32(9, true), sessionStartMs: dv.getUint32(13, true), cycle: dv.getUint16(17, true),
+        };
+        if (type === 'E' && n === 7) return { type, code: dv.getUint8(1), tMs: dv.getUint32(2, true), mode: dv.getUint8(6) };
+        if (type === 'R' && n === 20) return {
+            type, ok: dv.getUint8(1), ms: dv.getUint32(2, true), us: dv.getUint32(6, true),
+            year: dv.getUint16(10, true), month: dv.getUint8(12), day: dv.getUint8(13), hour: dv.getUint8(14),
+            minute: dv.getUint8(15), second: dv.getUint8(16), hundredth: dv.getUint8(17), readUs: dv.getUint16(18, true),
+        };
+        return null;
+    }
+
+    // M パケットの中身を文字にする（モードごと）
+    function paramText(m) {
+        const deg = (v) => (v < 0 ? `掌屈${-v}°` : v > 0 ? `背屈${v}°` : '0°');
+        if (m.mode === 2) return `アシスト：掌屈端 ${deg(m.a1)} 強度${m.palmarPower}%、背屈端 ${deg(m.a2)} 強度${m.dorsalPower}%`;
+        if (m.mode === 1) return `単純反復：中心 ${deg(m.offsetAngle)}、掌屈 ${(m.t1 / 10).toFixed(1)}秒→${deg(m.a1)} 強度${m.palmarPower}%、背屈 ${(m.t2 / 10).toFixed(1)}秒→${deg(m.a2)} 強度${m.dorsalPower}%`;
+        return '停止中';
+    }
+
+    // meta.json に残す指令値（モードごとに意味の分かる名前で）
+    function paramForMeta(m) {
+        const base = { pc_ms: +m.pcMs.toFixed(2), t_ms: m.tMs, session_start_ms: m.sessionStartMs, cycle: m.cycle, mode: MODE_KEYS[m.mode] || String(m.mode) };
+        if (m.mode === 2) return { ...base, palmarPower: m.palmarPower, dorsalPower: m.dorsalPower, palmar_end_deg: m.a1, dorsal_end_deg: m.a2 };
+        if (m.mode === 1) return { ...base, palmarPower: m.palmarPower, dorsalPower: m.dorsalPower, offsetAngle: m.offsetAngle,
+                                   t1_s: m.t1 / 10, a1_deg: m.a1, t2_s: m.t2 / 10, a2_deg: m.a2 };
+        return base;
+    }
+    // ==DEVCORE-END==
+
+    // ================= 共通 =================
+    const $ = (id) => document.getElementById(id);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const fmt = (v, d = 1) => (v === undefined || v === null || Number.isNaN(v)) ? '—' : Number(v).toFixed(d);
+    // ページ本体の通信ログに書く（log はページ本体の関数）
+    function elog(msg, type = 'info') { if (typeof log === 'function') log('[筋電] ' + msg, type); }
+    // 並べ替え済みの配列から分位点（q: 0〜1）を取る
+    function pick(sorted, q) {
+        if (sorted.length === 0) return NaN;
+        return sorted[Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1)))];
+    }
+
+    // 筋電測定を使う端末か：PC 版 Chrome/Edge（Web Serial あり・モバイルでない）だけ。
+    // Android の Chrome 138 以降にも Web Serial はあるが、今回は PC での使用を前提とする（設計検討 §3.11）
+    const IS_MOBILE = (navigator.userAgentData && typeof navigator.userAgentData.mobile === 'boolean')
+        ? navigator.userAgentData.mobile : /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+    const EMG_ENABLED = !!navigator.serial && !IS_MOBILE;
+
+    const RATE = 1000;                  // BITalino のサンプリング周波数（EMG は事実上 1000Hz のみ。設計検討 §1.3）
+    let viewOn = false;                 // 筋電測定の画面を開いているか
+    let recording = false;              // 記録中か
+    let recStartPc = 0;                 // 記録開始の performance.now()（両方の記録の時刻の 0）
+    let recStopRel = 0;                 // 記録停止の時刻（記録開始からの ms）
+    let recStartDate = null;            // 記録開始の日時（ファイル名用）
+    let btUsed = false, devUsed = false; // この記録で使った機器
+    let unsaved = false;                // 保存していない記録があるか（ページを閉じるときに確認する）
+    let stallMax = 0, lastTick = performance.now();
+    const TICK_MS = 50;
+
+    // ================= BITalino =================
+    let btPort = null, btReader = null, btWriter = null, btReadLoopDone = null;
+    let btMode = 'discard';             // 'discard' | 'text' | 'frames'
+    let btTextBuf = '', btTextResolve = null, btVersionStr = '';
+    let btAcq = false;                  // BITalino が計測中か
+    let parser = null, rec = null, btFirstArrival = null;
+    let chList = [], chNames = [];
+
+    // チャンネル選択欄（既定は A1・A2）
+    (function buildChannelRow() {
+        const row = $('emgChRow');
+        for (let i = 0; i < 6; i++) {
+            const w = document.createElement('label');
+            w.innerHTML = `<input type="checkbox" id="emgCh${i}" ${i < 2 ? 'checked' : ''}> A${i + 1} <input type="text" id="emgChn${i}" placeholder="筋の名前">`;
+            row.appendChild(w);
+        }
+    })();
+    function selectedChannels() { const a = []; for (let i = 0; i < 6; i++) if ($(`emgCh${i}`).checked) a.push(i); return a; }
+    function setBtConn(text, cls) { const el = $('emgBtConn'); el.textContent = text; el.className = cls || ''; }
+
+    // コマンドを 1 バイト送る（py:251 と同じく、各コマンドの前に 100ms 待つ）
+    async function btSendByte(b) { await sleep(100); await btWriter.write(Uint8Array.of(b)); }
+
+    // 受信ループ：届いたバイト列を、今のモードに応じて振り分ける
+    async function btReadLoop() {
+        if (!btPort || !btPort.readable) return;
+        btReader = btPort.readable.getReader();
+        try {
+            while (true) {
+                const { value, done } = await btReader.read();
+                if (done) break;
+                const arrival = performance.now();
+                if (!value || value.length === 0) continue;
+                if (btMode === 'frames') onBtChunk(value, arrival);
+                else if (btMode === 'text') onBtText(value);
+            }
+        } catch (e) {
+            elog('BITalino 受信エラー: ' + e.message, 'error');
+        } finally {
+            try { btReader.releaseLock(); } catch (_) {}
+            btReader = null;
+        }
+    }
+    // バージョン文字列の受信（"BITalino" を含み改行で終わるまで）
+    function onBtText(value) {
+        for (const b of value) btTextBuf += String.fromCharCode(b);
+        if (btTextResolve && btTextBuf.includes('BITalino') && btTextBuf.endsWith('\n')) {
+            const r = btTextResolve; btTextResolve = null; r(btTextBuf);
+        }
+    }
+    // バージョンを問い合わせる（py:530-539）
+    async function btReadVersion() {
+        btTextBuf = ''; btMode = 'text';
+        const p = new Promise((res) => { btTextResolve = res; });
+        await btSendByte(0x07);
+        const t = await Promise.race([p, sleep(3000).then(() => null)]);
+        btTextResolve = null; btMode = 'discard';
+        if (!t) { elog('BITalino：バージョンの返事がない（3秒）。COM ポートが違うか、電源が入っていない可能性', 'error'); return null; }
+        btVersionStr = t.slice(t.indexOf('BITalino')).replace(/[\r\n]+$/, '');   // py:539
+        return btVersionStr;
+    }
+    // BITalino の COM ポートを開き、バージョンを確認する
+    async function btConnect() {
+        try {
+            btPort = await navigator.serial.requestPort({ allowedBluetoothServiceClassIds: [SPP_UUID] });
+        } catch (e) { elog('BITalino：ポートが選ばれなかった'); btPort = null; return; }
+        try {
+            await btPort.open({ baudRate: 115200, bufferSize: 1 << 20 });
+        } catch (e) { elog('BITalino：ポートを開けない: ' + e.message, 'error'); btPort = null; refreshButtons(); return; }
+        btWriter = btPort.writable.getWriter();
+        setBtConn('接続中…');
+        btReadLoopDone = btReadLoop();
+        refreshButtons();
+        btMode = 'discard';
+        await btSendByte(0xFF);          // 計測中なら停止。待機中は無視される（fw uart.c:122,127）
+        await sleep(300);
+        const v = await btReadVersion();
+        setBtConn(v ? `接続（${v}）` : '接続（応答なし）', v ? 'ok' : 'ng');
+        if (v) elog(`BITalino に接続：${v}`, 'connect');
+        refreshButtons();
+    }
+    // BITalino を切断する（計測中なら先に停止コマンドを送る）
+    async function btDisconnect() {
+        try { if (btAcq) { await btWriter.write(Uint8Array.of(0x00)); btAcq = false; } } catch (_) {}
+        btMode = 'discard';
+        const p = btPort; btPort = null;
+        try { if (btReader) await btReader.cancel(); } catch (_) {}
+        try { if (btWriter) { btWriter.releaseLock(); btWriter = null; } } catch (_) {}
+        try { await btReadLoopDone; } catch (_) {}
+        try { if (p) await p.close(); } catch (e) { elog('BITalino：閉じるときのエラー: ' + e.message, 'error'); }
+        setBtConn('未接続'); refreshButtons(); elog('BITalino を切断した');
+    }
+
+    // ---- 記録の入れ物（大きな配列をブロックに分けて持つ） ----
+    class Recorder {
+        constructor(n) { this.n = n; this.count = 0; this.CH = 65536; this.blocks = []; this.chunkT = []; this.chunkLastIdx = []; }
+        _block() {
+            const n = this.n, CH = this.CH;
+            const b = { idx: new Int32Array(CH), seq: new Uint8Array(CH), dig: new Uint8Array(CH), val: new Uint16Array(CH * n), arr: new Float64Array(CH) };
+            this.blocks.push(b); return b;
+        }
+        add(idx, seq, dig, vals, arrival) {
+            const k = this.count % this.CH;
+            const b = k === 0 ? this._block() : this.blocks[this.blocks.length - 1];
+            b.idx[k] = idx; b.seq[k] = seq; b.dig[k] = dig; b.arr[k] = arrival;
+            for (let c = 0; c < this.n; c++) b.val[k * this.n + c] = vals[c];
+            this.count++;
+        }
+    }
+
+    // ---- 表示用のリングバッファ（サンプル番号で引く。直近 12 秒） ----
+    let ring = null, rmsRing = null, sqRing = null, ringLen = 0, rmsWin = 1;
+    let btMean = [], btSqSum = [], btMeanInit = false;
+    function displayInit(n) {
+        ringLen = 12 * RATE; rmsWin = Math.round(RATE / 4);
+        ring = []; rmsRing = []; sqRing = []; btMean = []; btSqSum = [];
+        for (let c = 0; c < n; c++) {
+            ring.push(new Float32Array(ringLen)); rmsRing.push(new Float32Array(ringLen)); sqRing.push(new Float64Array(ringLen));
+            btMean.push(0); btSqSum.push(0);
+        }
+        btMeanInit = false;
+    }
+    // サンプル番号 i の値を表示用バッファに入れる（vals が null なら取りこぼし。0 として扱う）
+    function pushDisplay(i, vals) {
+        const k = i % ringLen, kOld = (i - rmsWin) % ringLen, a = 1 / RATE;
+        for (let c = 0; c < chList.length; c++) {
+            let x = 0;
+            if (vals) {
+                const v = emgMv(vals[c], c >= 4 ? 6 : 10);   // 6bit になるのは並びの位置で 5・6 番目（fw live.c:105-109）
+                if (!btMeanInit) btMean[c] = v;
+                btMean[c] += (v - btMean[c]) * a;
+                x = v - btMean[c];
+            }
+            ring[c][k] = x;
+            const sq = x * x;
+            btSqSum[c] += sq - (i >= rmsWin ? sqRing[c][kOld] : 0);
+            sqRing[c][k] = sq;
+            rmsRing[c][k] = Math.sqrt(Math.max(0, btSqSum[c]) / rmsWin);
+        }
+        if (vals) btMeanInit = true;
+    }
+    // 1 フレームを受け取ったとき（dig の bit4 に resync の印を入れる）
+    function onBtFrame(idx, seq, dig, vals, arrival, gap, resync) {
+        rec.add(idx, seq, dig | (resync ? 0x10 : 0), vals, arrival - recStartPc);
+        for (let g = gap; g >= 1; g--) pushDisplay(idx - g, null);
+        pushDisplay(idx, vals);
+    }
+    // 受け取ったバイト列を解読する
+    function onBtChunk(value, arrival) {
+        if (btFirstArrival === null) btFirstArrival = arrival;
+        const got = parser.push(value, arrival);
+        if (got > 0) { rec.chunkT.push(arrival - recStartPc); rec.chunkLastIdx.push(parser.index); }
+    }
+    // 届くまでの遅れ（暫定）：5 秒ごとの「到着時刻 − サンプル番号×周期」の最小値に直線を当てた残り（emg_sync_test.html と同じ）
+    function btDelayStats() {
+        if (!rec) return null;
+        const T = rec.chunkT, I = rec.chunkLastIdx, per = 1000 / RATE;
+        if (T.length < 10) return null;
+        const W = 5000, mins = [];
+        let wStart = T[0], best = null;
+        for (let i = 0; i < T.length; i++) {
+            const d = T[i] - I[i] * per;
+            if (T[i] - wStart >= W) { if (best) mins.push(best); wStart = T[i]; best = null; }
+            if (!best || d < best.d) best = { t: T[i], d };
+        }
+        if (best) mins.push(best);
+        let slope = 0, icpt = mins[0].d;
+        if (mins.length >= 3) {
+            let st = 0, sd = 0, stt = 0, std = 0; const m = mins.length;
+            for (const p of mins) { st += p.t; sd += p.d; stt += p.t * p.t; std += p.t * p.d; }
+            slope = (m * std - st * sd) / (m * stt - st * st); icpt = (sd - slope * st) / m;
+        }
+        let lo = Infinity; for (const p of mins) lo = Math.min(lo, p.d - (icpt + slope * p.t));
+        const rel = new Float64Array(T.length);
+        for (let i = 0; i < T.length; i++) rel[i] = T[i] - I[i] * per - (icpt + slope * T[i]) - lo;
+        rel.sort();
+        return { ppm: slope * 1e6, med: pick(rel, 0.5), p95: pick(rel, 0.95), max: pick(rel, 1) };
+    }
+
+    // ================= デバイス（送り返し） =================
+    let devName = '', devNotifyChar = null, devNotifying = false;
+    let devConn = 'none';               // 'none'（未接続）| 'ok'（送り返しあり）| 'unsupported'（送り返しのないファーム）
+    let devBusy = false;                // 購読の開始・停止を実行中か（重ねて呼ばないため）
+    let devRows = [], devParams = [], devEvents = [], devRtc = [], devOther = [];
+    let devStats = null, devLastD = null, devLastDAt = 0, devLastM = null, devLastMAt = 0;
+    // デバイスの状態（M と E から決める）：'run'（M の設定で動作中）| 'idle'（停止）| 'centering'（開始位置へ移動中）| 'halt'（サーボの通信途絶）
+    // ※ファームは停止（IDLE）のときに M を送り直さず E だけ送るため、M だけでは停止に気づけない
+    let devAct = null, devCenterTarget = 0;
+
+    function devResetStats() { devStats = { count: 0, lost: 0, dup: 0, resync: 0, unknown: 0, lastSeq: null, maxNotifyMs: 0 }; }
+
+    // 購読の状態を「画面を開いている間 または 記録中」に合わせる。
+    // Web Bluetooth は同時に複数の操作ができないため、1 つずつ順に行う（画面の素早い切替に備える）
+    async function devSync() {
+        if (devBusy) return;
+        devBusy = true;
+        try {
+            while (devNotifyChar) {
+                const want = viewOn || recording;
+                if (want === devNotifying) break;
+                const ch = devNotifyChar;
+                try {
+                    if (want) { await ch.startNotifications(); devNotifying = true; }   // ファームは購読直後に今の指令値 M を送る
+                    else { devNotifying = false; devLastM = null; devLastD = null; devAct = null; await ch.stopNotifications(); }
+                } catch (e) {
+                    if (want) { elog('デバイスの送り返しの購読に失敗: ' + e.message, 'error'); break; }
+                    // 停止の失敗は無視する（切断済みなど）
+                }
+            }
+        } finally { devBusy = false; refreshNow(); refreshButtons(); }
+    }
+
+    // ページ本体がデバイスに接続したときに呼ばれる。送り返し口を探し、筋電測定の画面を開いていれば購読する
+    window.emgOnDeviceConnected = async function (service, device) {
+        if (!EMG_ENABLED) return;        // 筋電測定を使わない端末では何もしない
+        devName = device && device.name ? device.name : '';
+        devLastM = null; devLastD = null; devAct = null; devNotifying = false;
+        try {
+            devNotifyChar = await service.getCharacteristic(DEV_NOTIFY_UUID);
+            devNotifyChar.addEventListener('characteristicvaluechanged', onDevNotify);
+            devConn = 'ok';
+        } catch (e) {
+            devNotifyChar = null;
+            devConn = 'unsupported';
+        }
+        refreshNow(); refreshButtons();
+        await devSync();
+    };
+    // ページ本体でデバイスが切断されたときに呼ばれる
+    window.emgOnDeviceDisconnected = function () {
+        devNotifyChar = null; devNotifying = false; devConn = 'none';
+        devLastM = null; devLastD = null; devAct = null;
+        if (recording && devUsed) elog('記録中にデバイスが切断された（以降のデバイスのデータはない。BITalino の記録は続く）', 'error');
+        refreshNow(); refreshButtons();
+    };
+    // ページ本体でモード切替（単純反復／アシスト／筋電測定）が押されたときに呼ばれる
+    window.emgOnViewChange = function (on) {
+        if (!EMG_ENABLED) return;
+        viewOn = on;
+        $('emgSection').classList.toggle('hidden', !on);
+        refreshNow();
+        devSync();
+    };
+
+    // 「現在の動作」の表示を更新する（デバイスからの M・D・E をもとに）
+    function refreshNow() {
+        if (!viewOn) return;
+        const box = $('emgNow');
+        let text, cls;
+        if (devConn === 'none') { text = 'デバイス未接続'; cls = 'ng'; }
+        else if (devConn === 'unsupported') { text = 'このデバイスは筋電測定に未対応'; cls = 'ng'; }
+        else if (!devAct) { text = '受信待ち…'; cls = ''; }
+        else if (devAct === 'halt') { text = 'サーボ通信途絶'; cls = 'ng'; }
+        else if (devAct === 'centering') { text = `開始位置へ移動中（→ ${MODE_NAMES[devCenterTarget] || '?'}）`; cls = 'run'; }
+        else if (devAct === 'idle' || !devLastM || devLastM.mode === 0) { text = '停止中'; cls = 'idle'; }
+        else { text = paramText(devLastM); cls = 'run'; }
+        if (box.textContent !== text) box.textContent = text;
+        box.className = 'emg-now ' + cls;
+        // D は動作中だけ届く（停止中・開始位置への移動中は来ない）。停止の直後に古い値を残さないよう、動作中のときだけ出す
+        const fresh = devAct === 'run' && devLastD && performance.now() - devLastDAt < 1000;
+        $('emgNowPos').textContent = fresh ? `${(devLastD.pos / POS_SCALE).toFixed(1)}°` : '—';
+        $('emgNowTq').textContent = fresh ? `${devLastD.torque} mNm` : '—';
+        const pn = fresh ? ((PHASE_NAMES[devLastD.mode] || {})[devLastD.phase]) : null;
+        $('emgNowPhase').textContent = fresh ? (pn || `phase ${devLastD.phase}`) : '—';
+    }
+
+    // Notify を 1 件受け取るたびに呼ばれる
+    function onDevNotify(ev) {
+        const arrival = performance.now();
+        const dv = ev.target.value;
+        const p = decodeDevPacket(dv);
+        if (p && p.type === 'D') { devLastD = p; devLastDAt = arrival; }
+        if (p && p.type === 'M') { devLastM = p; devLastMAt = arrival; devAct = p.mode === 0 ? 'idle' : 'run'; }
+        if (p && p.type === 'E') {
+            if (p.code === 5) { devAct = 'centering'; devCenterTarget = p.mode; }   // CENTERING（[6]＝これから始めるモード）
+            else if (p.code === 3) devAct = 'run';                                  // MODE_START（直後に M が来る）
+            else if (p.code === 4) devAct = 'idle';                                 // IDLE（停止）
+            else if (p.code === 2) devAct = 'halt';                                 // HALT
+            else if (p.code === 1) devAct = devLastM && devLastM.mode ? 'run' : 'idle';   // SESSION（動作中なら続けて CENTERING が来る）
+        }
+        if (!recording || !devUsed) return;
+        const pcMs = arrival - recStartPc;
+        if (!p) {
+            devStats.unknown++;
+            if (devOther.length < 1000) {
+                const b = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+                devOther.push({ pc_ms: +pcMs.toFixed(2), hex: Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('') });
+            }
+            return;
+        }
+        if (p.type === 'M') { devParams.push({ pcMs, ...p }); elog(`デバイスの指令値：${paramText(p)}`); return; }
+        if (p.type === 'E') { devEvents.push({ pcMs, ...p }); return; }
+        if (p.type === 'R') { devRtc.push({ pcMs, ...p }); return; }
+        const s = devStats;
+        if (s.lastSeq !== null) {
+            const gap = (p.seq - s.lastSeq) & 0xFFFF;
+            if (gap === 0) s.dup++;
+            else if (gap >= SEQ_RESYNC) s.resync++;
+            else s.lost += gap - 1;
+        }
+        s.lastSeq = p.seq; s.count++;
+        s.maxNotifyMs = Math.max(s.maxNotifyMs, p.prevNotifyMs);
+        devRows.push({ pcMs, d: pcMs - p.tMs, ...p });   // d：到着時刻 − デバイス時刻（時計の差＋無線の遅れ）
+    }
+
+    // RTC の時刻（1/100 秒つき）を ms に（タイムゾーンは考えず、そのまま数える）
+    function rtcMs(r) { return Date.UTC(r.year, r.month - 1, r.day, r.hour, r.minute, r.second, r.hundredth * 10); }
+    // R4 の millis() の、RTC に対するずれ [ppm]（＋は R4 が遅れる向き。暫定）
+    function devRtcPpm() {
+        const v = devRtc.filter((r) => r.ok);
+        if (v.length < 5) return { n: v.length, ppm: NaN };
+        const x0 = rtcMs(v[0]), y0 = v[0].ms;
+        let sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (const r of v) { const x = rtcMs(r) - x0, y = x - (r.ms - y0); sx += x; sy += y; sxx += x * x; sxy += x * y; }
+        const n = v.length;
+        return { n, ppm: (n * sxy - sx * sy) / (n * sxx - sx * sx) * 1e6 };
+    }
+    // 遅れの基準線（5 秒ごとの d の最小値に当てた直線。足りなければ全体の最小値）
+    function devBaseline() {
+        if (devRows.length < 2) return () => 0;
+        const t0 = devRows[0].tMs, blocks = new Map();
+        for (const r of devRows) {
+            const k = Math.floor((r.tMs - t0) / 5000), b = blocks.get(k);
+            if (!b || r.d < b.d) blocks.set(k, { t: r.tMs - t0, d: r.d });
+        }
+        const pts = [...blocks.values()];
+        if (pts.length < 3) { let m = Infinity; for (const r of devRows) m = Math.min(m, r.d); return () => m; }
+        const n = pts.length, mt = pts.reduce((s, p) => s + p.t, 0) / n, md = pts.reduce((s, p) => s + p.d, 0) / n;
+        let sxy = 0, sxx = 0;
+        for (const p of pts) { sxy += (p.t - mt) * (p.d - md); sxx += (p.t - mt) ** 2; }
+        const slope = sxy / sxx, icpt = md - slope * mt;
+        return (r) => icpt + slope * (r.tMs - t0);
+    }
+    // デバイス側の集計（画面表示と保存で共用）。サンプル間隔は同じモード・フェーズの中だけで数える
+    function devSummary() {
+        if (!devStats || devRows.length === 0) return null;
+        const s = devStats, rp = devRtcPpm();
+        const iv = [];
+        for (let i = 1; i < devRows.length; i++) {
+            const a = devRows[i - 1], b = devRows[i];
+            if (a.mode === b.mode && a.phase === b.phase) iv.push(b.tMs - a.tMs);
+        }
+        iv.sort((x, y) => x - y);
+        const durS = (devRows[devRows.length - 1].pcMs - devRows[0].pcMs) / 1000;
+        return {
+            durS, count: s.count, lost: s.lost, dup: s.dup, resync: s.resync, unknown: s.unknown,
+            rateHz: durS > 0 ? (s.count + s.lost) / durS : 0, maxNotifyMs: s.maxNotifyMs,
+            sampleIntervalMs: { median: pick(iv, 0.5), p95: pick(iv, 0.95), max: pick(iv, 1) },
+            rtcPairs: rp.n, r4VsRtcPpm: rp.ppm, params: devParams.length, events: devEvents.length,
+        };
+    }
+
+    // ================= 記録の開始・停止 =================
+    async function startRec() {
+        btUsed = !!btPort; devUsed = !!devNotifyChar;
+        if (!btUsed && !devUsed) { elog('BITalino も、送り返しに対応したデバイスもつながっていません', 'error'); return; }
+        let cmd = 0;
+        if (btUsed) {
+            chList = selectedChannels();
+            if (chList.length === 0) { elog('BITalino のチャンネルを選んでください', 'error'); return; }
+            chNames = chList.map((i) => $(`emgChn${i}`).value.trim());
+            btMode = 'discard';
+            await btSendByte((RATE_CODE[RATE] << 6) | 0x03);              // py:202
+            cmd = 0x01;
+            for (const i of chList) cmd |= 1 << (2 + i);                  // py:205-207
+            parser = new FrameParser(chList.length, onBtFrame);
+            rec = new Recorder(chList.length);
+            displayInit(chList.length);
+            btFirstArrival = null;
+            await sleep(100);
+        } else { parser = null; rec = null; ring = null; }
+        devRows = []; devParams = []; devEvents = []; devRtc = []; devOther = []; devResetStats();
+        stallMax = 0;
+        recStartPc = performance.now(); recStartDate = new Date();
+        recording = true; unsaved = true;
+        if (btUsed) { btMode = 'frames'; await btWriter.write(Uint8Array.of(cmd)); btAcq = true; }
+        // デバイスの送り返し：筋電測定の画面を開いた時点で購読済みのはず（まだなら購読する）。
+        // 購読済みなら、記録開始より前に受けた最新の指令値 M を記録の先頭に入れる（pc_ms は負＝記録開始時点で有効だった値。
+        // 解析スクリプトもこの扱い）。新たに購読した場合はファームが購読直後に M を送るので、それが先頭になる
+        if (devUsed) {
+            if (devNotifying && devLastM) devParams.push({ pcMs: devLastMAt - recStartPc, ...devLastM });
+            await devSync();
+            if (!devNotifying) { devUsed = false; elog('デバイスの送り返しを受けられない（BITalino だけ記録する）', 'error'); }
+        }
+        refreshButtons(); setCanvasHeight();
+        elog(`記録開始：` + (btUsed ? `BITalino ${chList.map((i) => 'A' + (i + 1)).join(',')}` : 'BITalino なし') + `、デバイス ${devUsed ? 'あり' : 'なし'}`, 'success');
+    }
+
+    async function stopRec() {
+        recording = false;
+        recStopRel = performance.now() - recStartPc;
+        devSync();   // 筋電測定の画面を閉じていれば購読をやめる（開いていれば現在の動作の表示のため続ける）
+        if (btAcq) {
+            try { await btWriter.write(Uint8Array.of(0x00)); } catch (e) { elog('BITalino 停止エラー: ' + e.message, 'error'); }   // fw uart.c:127
+            await sleep(300);                                           // 送信途中のフレームを受け切る
+            btMode = 'discard'; btAcq = false;
+        }
+        refreshButtons(); refreshStats();
+        elog(`記録停止：` + (btUsed && parser ? `BITalino 受信 ${parser.frames}・取りこぼし ${parser.lost}` : 'BITalino なし') +
+             (devUsed ? `、デバイス 受信 ${devStats.count}・取りこぼし ${devStats.lost}` : '') + `。「保存」でファイルに残す`, 'success');
+    }
+
+    function refreshButtons() {
+        const bt = !!btPort, dn = !!devNotifyChar;
+        $('emgBtConnect').disabled = bt;
+        $('emgBtDisconnect').disabled = !bt || recording;
+        $('emgStart').disabled = recording || (!bt && !dn);
+        $('emgStop').disabled = !recording;
+        $('emgSave').disabled = recording || !((rec && rec.count > 0) || devRows.length > 0);
+        for (let i = 0; i < 6; i++) { $(`emgCh${i}`).disabled = recording; $(`emgChn${i}`).disabled = recording; }
+        $('emgRecBadge').classList.toggle('hidden', !recording);
+    }
+
+    // ================= 経過時間の表示（1 秒ごと） =================
+    // 受信数・取りこぼし等の集計は画面には出さず、保存時に meta.json に残す（devSummary・parser）
+    function refreshStats() {
+        if (!recording) return;
+        const sec = Math.floor((performance.now() - recStartPc) / 1000);
+        $('emgElapsed').textContent = sec;
+        $('emgRecBadge').textContent = `● ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+    }
+
+    // ================= 波形の表示 =================
+    const WIN_MS = 10000;               // 表示する長さ
+    const LAG_MS = 300;                 // データが届くのを待つ分だけ遅らせて表示する
+    const CH_COLORS = ['#2563eb', '#dc2626', '#059669', '#7c3aed', '#d97706', '#0891b2'];
+    function panelCount() { return (btUsed && ring ? chList.length + 1 : 0) + (devUsed ? 2 : 0); }
+    function setCanvasHeight() { $('emgWave').style.height = `${Math.max(2, panelCount()) * 75 + 22}px`; }
+    // BITalino のサンプル番号 → PC の時刻の対応：直近 30 秒の「到着時刻 − 番号×周期」の最小値
+    function btOffset(tNow) {
+        const T = rec.chunkT, I = rec.chunkLastIdx, per = 1000 / RATE;
+        let m = Infinity;
+        for (let i = T.length - 1; i >= 0 && T[i] >= tNow - 30000; i--) m = Math.min(m, T[i] - I[i] * per);
+        return m;
+    }
+    // デバイスの時刻 → PC の時刻の対応：直近 30 秒の「到着時刻 − デバイス時刻」の最小値
+    function devOffset(tNow) {
+        let m = Infinity;
+        for (let i = devRows.length - 1; i >= 0 && devRows[i].pcMs >= tNow - 30000; i--) m = Math.min(m, devRows[i].d);
+        return m;
+    }
+    function drawWave() {
+        const cv = $('emgWave');
+        if (!cv || cv.offsetParent === null) return;   // 欄が隠れているときは描かない
+        const W = cv.clientWidth, H = cv.clientHeight;
+        if (cv.width !== W) cv.width = W; if (cv.height !== H) cv.height = H;
+        const g = cv.getContext('2d');
+        g.clearRect(0, 0, W, H);
+        const np = panelCount();
+        if (np === 0 || recStartDate === null) return;
+        const tNow = recording ? performance.now() - recStartPc : recStopRel;
+        const tB = tNow - LAG_MS, tA = tB - WIN_MS;
+        const ph = (H - 22) / np;
+        const xOf = (t) => (t - tA) / WIN_MS * W;
+        let p = 0;
+        const frame = (label) => {
+            const y0 = p * ph;
+            if (p > 0) { g.strokeStyle = '#9aa5b1'; g.beginPath(); g.moveTo(0, y0); g.lineTo(W, y0); g.stroke(); }
+            g.fillStyle = '#1f2933'; g.font = '11px sans-serif'; g.fillText(label, 6, y0 + 13);
+            return y0;
+        };
+        g.strokeStyle = '#eef2f6';
+        for (let s = Math.ceil(tA / 1000); s * 1000 <= tB; s++) {
+            const x = xOf(s * 1000); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H - 22); g.stroke();
+            g.fillStyle = '#616e7c'; g.font = '10px sans-serif'; g.fillText(`${s}s`, x + 2, H - 6);
+        }
+        if (btUsed && ring && rec && parser && parser.index >= 0) {
+            const per = 1000 / RATE, off = btOffset(tNow);
+            const iMax = parser.index, iMin = Math.max(0, iMax - ringLen + 1);
+            const idxAt = (t) => Math.floor((t - off) / per);
+            const name = (c) => chNames[c] ? `A${chList[c] + 1}（${chNames[c]}）` : `A${chList[c] + 1}`;
+            for (let c = 0; c < chList.length; c++, p++) {
+                let amp = 0.1;
+                const lo = new Float32Array(W).fill(NaN), hi = new Float32Array(W).fill(NaN);
+                for (let x = 0; x < W; x++) {
+                    const a = Math.max(iMin, idxAt(tA + x / W * WIN_MS)), b = Math.min(iMax, idxAt(tA + (x + 1) / W * WIN_MS));
+                    let l = Infinity, h = -Infinity;
+                    for (let i = a; i <= b; i++) { const v = ring[c][i % ringLen]; if (v < l) l = v; if (v > h) h = v; }
+                    if (l <= h) { lo[x] = l; hi[x] = h; amp = Math.max(amp, -l, h); }
+                }
+                amp = Math.min(amp * 1.1, 1.7);
+                const y0 = frame(`${name(c)}  ±${amp.toFixed(2)} mV`), mid = y0 + ph / 2;
+                g.strokeStyle = '#d9e2ec'; g.beginPath(); g.moveTo(0, mid); g.lineTo(W, mid); g.stroke();
+                g.strokeStyle = CH_COLORS[c]; g.beginPath();
+                for (let x = 0; x < W; x++) {
+                    if (Number.isNaN(lo[x])) continue;
+                    const h1 = Math.min(amp, hi[x]), l1 = Math.max(-amp, lo[x]);
+                    g.moveTo(x + 0.5, mid - h1 / amp * ph * 0.45); g.lineTo(x + 0.5, mid - l1 / amp * ph * 0.45 + 0.5);
+                }
+                g.stroke();
+            }
+            let rmax = 0.02;
+            const rv = chList.map(() => new Float32Array(W).fill(NaN));
+            for (let x = 0; x < W; x++) {
+                const i = Math.min(iMax, idxAt(tA + (x + 1) / W * WIN_MS));
+                if (i < iMin) continue;
+                for (let c = 0; c < chList.length; c++) { const v = rmsRing[c][i % ringLen]; rv[c][x] = v; rmax = Math.max(rmax, v); }
+            }
+            rmax *= 1.1;
+            const y0 = frame(`RMS 250ms  0〜${rmax.toFixed(3)} mV`), yb = y0 + ph - 4;
+            for (let c = 0; c < chList.length; c++) {
+                g.strokeStyle = CH_COLORS[c]; g.lineWidth = 1.5; g.beginPath(); let started = false;
+                for (let x = 0; x < W; x++) {
+                    if (Number.isNaN(rv[c][x])) { started = false; continue; }
+                    const y = yb - rv[c][x] / rmax * (ph - 18);
+                    if (started) g.lineTo(x, y); else { g.moveTo(x, y); started = true; }
+                }
+                g.stroke(); g.lineWidth = 1;
+            }
+            p++;
+        }
+        if (devUsed && devRows.length > 0) {
+            const off = devOffset(tNow);
+            let j = devRows.length - 1;
+            while (j > 0 && devRows[j].tMs + off > tA - 200) j--;
+            const pts = devRows.slice(j).filter((r) => r.tMs + off <= tB + 200);
+            const series = [
+                { key: 'pos', scale: 1 / POS_SCALE, unit: '°', label: '角度', minSpan: 10, color: '#1f2933' },
+                { key: 'torque', scale: 1, unit: 'mNm', label: 'トルク', minSpan: 200, color: '#b45309' },
+            ];
+            for (const sr of series) {
+                let mn = Infinity, mx = -Infinity;
+                for (const r of pts) { const v = r[sr.key] * sr.scale; mn = Math.min(mn, v); mx = Math.max(mx, v); }
+                if (!Number.isFinite(mn)) { mn = -sr.minSpan / 2; mx = sr.minSpan / 2; }
+                const c0 = (mn + mx) / 2, span = Math.max(sr.minSpan, (mx - mn) * 1.2);
+                const lo = c0 - span / 2, hi = c0 + span / 2;
+                const y0 = frame(`デバイス ${sr.label}  ${lo.toFixed(0)}〜${hi.toFixed(0)} ${sr.unit}`);
+                g.strokeStyle = sr.color; g.lineWidth = 1.5; g.beginPath(); let started = false, prevT = null;
+                for (const r of pts) {
+                    const x = xOf(r.tMs + off), y = y0 + ph - 4 - (r[sr.key] * sr.scale - lo) / (hi - lo) * (ph - 18);
+                    if (started && r.tMs - prevT < 500) g.lineTo(x, y); else { g.moveTo(x, y); started = true; }   // 中立化などの空白はつながない
+                    prevT = r.tMs;
+                }
+                g.stroke(); g.lineWidth = 1; p++;
+            }
+            // フェーズ（モードごとの段階）の切り替わりを縦線で示す
+            g.save(); g.setLineDash([4, 3]); g.font = '10px sans-serif';
+            for (let k = 1; k < pts.length; k++) {
+                const a = pts[k - 1], b = pts[k];
+                if (a.phase === b.phase && a.mode === b.mode) continue;
+                const nm = (PHASE_NAMES[b.mode] || {})[b.phase];
+                if (!nm) continue;
+                const x = xOf(b.tMs + off);
+                if (x < 0 || x > W) continue;
+                g.strokeStyle = '#7c3aed';
+                g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H - 22); g.stroke();
+                g.fillStyle = '#7c3aed'; g.fillText(nm, x + 3, H - 26);
+            }
+            g.restore();
+        }
+    }
+
+    // ================= 保存 =================
+    function stamp(d) {
+        const z = (x) => String(x).padStart(2, '0');
+        return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}_${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+    }
+    function download(name, parts, type) {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob(parts, { type }));
+        a.download = name; document.body.appendChild(a); a.click();
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    }
+    // 4 つのファイル（emg_sync_test.html と同じ名前の付け方・列。デバイスの CSV には mode 列がある）を保存する
+    function save() {
+        const base = `emgsync_${stamp(recStartDate)}`;
+        const files = [];
+        if (btUsed && rec && rec.count > 0) {
+            const n = rec.n, chCols = chList.map((i) => 'A' + (i + 1));
+            const parts = [`sample_index,seq,I1,I2,O1,O2,resync,${chCols.join(',')},arrival_ms\n`];
+            let lines = [];
+            for (let k = 0; k < rec.count; k++) {
+                const b = rec.blocks[Math.floor(k / rec.CH)], j = k % rec.CH, dg = b.dig[j];
+                let s = `${b.idx[j]},${b.seq[j]},${(dg >> 3) & 1},${(dg >> 2) & 1},${(dg >> 1) & 1},${dg & 1},${(dg >> 4) & 1}`;
+                for (let c = 0; c < n; c++) s += ',' + b.val[j * n + c];
+                s += ',' + b.arr[j].toFixed(3);
+                lines.push(s);
+                if (lines.length >= 20000) { parts.push(lines.join('\n') + '\n'); lines = []; }
+            }
+            if (lines.length) parts.push(lines.join('\n') + '\n');
+            download(`${base}_bitalino.csv`, parts, 'text/csv'); files.push(`${base}_bitalino.csv`);
+        }
+        if (devUsed && devRows.length > 0) {
+            const bl = devBaseline();
+            const head = 'pc_ms,seq,t_ms,mode,cycle,phase,pos_deg,speed_deg_s,torque_mNm,current_mA,prev_notify_ms,delay_rel_ms\n';
+            const lines = devRows.map((r) => [
+                r.pcMs.toFixed(2), r.seq, r.tMs, r.mode, r.cycle, r.phase, (r.pos / POS_SCALE).toFixed(2), (r.speed / SPEED_SCALE).toFixed(1),
+                r.torque, r.current, r.prevNotifyMs, (r.d - bl(r)).toFixed(2),
+            ].join(','));
+            download(`${base}_device.csv`, [head, lines.join('\n') + '\n'], 'text/csv'); files.push(`${base}_device.csv`);
+        }
+        if (devUsed && devRtc.length > 0) {
+            const head = 'pc_ms,ok,millis,micros,rtc,rtc_hundredth,read_us\n';
+            const z = (x) => String(x).padStart(2, '0');
+            const lines = devRtc.map((r) => [r.pcMs.toFixed(2), r.ok, r.ms, r.us,
+                `${r.year}-${z(r.month)}-${z(r.day)} ${z(r.hour)}:${z(r.minute)}:${z(r.second)}.${z(r.hundredth)}`, r.hundredth, r.readUs].join(','));
+            download(`${base}_rtc.csv`, [head, lines.join('\n') + '\n'], 'text/csv'); files.push(`${base}_rtc.csv`);
+        }
+        const ds = btUsed ? btDelayStats() : null;
+        const meta = {
+            page: 'wrist_rehab_dualmode.html',
+            start_local: recStartDate.toString(),
+            start_iso: recStartDate.toISOString(),
+            start_epoch_ms: performance.timeOrigin + recStartPc,
+            duration_s: recStopRel / 1000,
+            time_base: 'bitalino.csv の arrival_ms と device.csv の pc_ms は、同じ 0（記録開始時の PC の時計 performance.now）からの ms。start_epoch_ms はその 0 に当たる PC の時刻',
+            user_agent: navigator.userAgent,
+            bitalino: btUsed ? {
+                file: `${base}_bitalino.csv`, version: btVersionStr, sampling_hz: RATE,
+                channels: chList.map((i, c) => ({ column: 'A' + (i + 1), name: chNames[c] || '', adc_bits: c >= 4 ? 6 : 10 })),
+                frame_bytes: frameLen(chList.length),
+                frames: parser.frames, lost_estimated: parser.lost, sync_losses: parser.syncLoss, skipped_bytes: parser.skipped,
+                chunks: rec.chunkT.length,
+                delay_provisional_ms: ds ? { median: ds.med, p95: ds.p95, max: ds.max } : null,
+                clock_ppm_provisional: ds ? ds.ppm : null,
+                columns: {
+                    sample_index: '記録開始からのサンプル番号（取りこぼしの分も数える）。BITalino の時刻 = sample_index / sampling_hz 秒',
+                    seq: 'BITalino のシーケンス番号（0〜15）',
+                    'I1,I2,O1,O2': 'デジタル入出力',
+                    resync: '1 = データの区切りを取り直した直後のフレーム。この行とその直前の行は値が誤っている可能性がわずかにあるので、解析では除く',
+                    'A*': 'ADC の生の値（10bit。5・6 番目のチャンネルは 6bit）',
+                    arrival_ms: 'そのフレームを含むデータを PC が受け取った時刻（記録開始からの ms）',
+                },
+                emg_mV: '(ADC / 2^bits - 0.5) * 3.3 / 1009 * 1000',
+            } : null,
+            device: devUsed ? {
+                file: `${base}_device.csv`, rtc_file: devRtc.length ? `${base}_rtc.csv` : null,
+                name: devName, firmware: 'PMX_DualMode_BLE', summary: devSummary(),
+                params: devParams.map(paramForMeta),
+                events: devEvents.map((e) => ({ pc_ms: +e.pcMs.toFixed(2), t_ms: e.tMs, type: EVENT_NAMES[e.code] || String(e.code), mode: MODE_KEYS[e.mode] || String(e.mode) })),
+                other_packets: devOther,
+                columns: {
+                    pc_ms: 'パケットを PC が受け取った時刻（記録開始からの ms）',
+                    t_ms: 'デバイスがサンプルを取った時刻（デバイスの millis()。USB の D, 行の timestamp_ms は t_ms − session_start_ms）',
+                    mode: '1 = 単純反復、2 = アシスト',
+                    phase: '単純反復：motionPhase（1 = 往路〔移動＋端点保持〕、3 = 復路〔移動＋中心保持〕）。アシスト：0 = 待機(S0)、1 = 随意(S1)、2 = 伸張(S2)、3 = 保持(S3)、4 = 復帰(S4)',
+                    delay_rel_ms: '届くまでの遅れ（暫定。最小を 0 とした相対値）',
+                    rtc_csv: 'millis・micros は RTC を読み始める直前のデバイスの時計。rtc は RV-8803 の時刻（1/100 秒まで）',
+                    events: 'SESSION = サーボの通信が復帰、HALT = 途絶、CENTERING = 開始位置への移動を開始（その間 D は来ない）、MODE_START = モードの動作を開始、IDLE = 停止（脱力）',
+                },
+            } : null,
+            page_perf: { stall_max_ms: stallMax, note: 'ページの処理が止まった最大時間（50ms ごとのタイマーの遅れ）。タブが裏に回ると大きくなる' },
+        };
+        download(`${base}_meta.json`, [JSON.stringify(meta, null, 2)], 'application/json'); files.push(`${base}_meta.json`);
+        unsaved = false;
+        elog(`保存：${files.join('、')}`, 'success');
+    }
+
+    // ================= 初期化 =================
+    if (!EMG_ENABLED) return;                 // スマホ・タブレットなど：筋電測定のボタンは出さない（従来どおりの画面）
+    $('emgGroup').classList.remove('hidden');
+    $('emgBtConnect').onclick = () => btConnect().catch((e) => elog('BITalino 接続エラー: ' + e.message, 'error'));
+    $('emgBtDisconnect').onclick = btDisconnect;
+    navigator.serial.addEventListener('disconnect', (e) => {
+        if (btPort && e.target === btPort) { elog('BITalino のポートが切れた（電源 OFF または Bluetooth の切断）', 'error'); btAcq = false; btDisconnect(); }
+    });
+    $('emgStart').onclick = () => startRec().catch((e) => elog('開始エラー: ' + e.message, 'error'));
+    $('emgStop').onclick = () => stopRec().catch((e) => elog('停止エラー: ' + e.message, 'error'));
+    $('emgSave').onclick = save;
+    // 記録中・未保存のままページを閉じようとしたら確認する
+    window.addEventListener('beforeunload', (e) => { if (recording || unsaved) { e.preventDefault(); e.returnValue = ''; } });
+    // ページの処理が止まった時間を測る（50ms ごとのタイマーがどれだけ遅れたか）
+    setInterval(() => {
+        const n = performance.now(), late = n - lastTick - TICK_MS; lastTick = n;
+        if (recording && late > stallMax) stallMax = late;
+    }, TICK_MS);
+    setInterval(refreshStats, 1000);
+    setInterval(refreshNow, 250);             // 現在の動作（角度・トルク）の表示
+    (function loop() { drawWave(); requestAnimationFrame(loop); })();
+    refreshButtons();
+    })();
     </script>
 </body>
 </html>

@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>USB吸い出し 速度テスト</title>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --text: #1f2933; --muted: #616e7c;
+    --accent: #2563eb; --ok: #15803d; --ng: #b91c1c; --warn: #b45309; --line: #d9e2ec;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+         background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.6; }
+  main { max-width: 920px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: 16px 18px; margin-bottom: 14px; }
+  .card h2 { font-size: 16px; margin: 0 0 10px; }
+  ol { margin: 0; padding-left: 1.4em; }
+  .warn { background: #fff7ed; border-color: #fed7aa; color: var(--warn); }
+  .warn.hidden { display: none; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 6px 0; }
+  .row > label.title { min-width: 150px; font-weight: 600; }
+  .bauds label { display: inline-flex; align-items: center; gap: 4px; margin-right: 10px; }
+  select, input[type=number] { font-size: 15px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
+  input[type=number] { width: 90px; }
+  .hint { color: var(--muted); font-size: 13px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+  button { font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--accent);
+           background: #fff; color: var(--accent); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; }
+  button.danger { border-color: var(--ng); color: var(--ng); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .status { font-weight: 600; }
+  .status.ok { color: var(--ok); } .status.ng { color: var(--ng); }
+  .bar { height: 14px; background: #e4e7eb; border-radius: 7px; overflow: hidden; margin: 8px 0 4px; }
+  .bar > div { height: 100%; width: 0%; background: var(--accent); transition: width .2s; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 6px; text-align: right; white-space: nowrap; }
+  th { background: #f0f4f8; font-weight: 600; }
+  td.l, th.l { text-align: left; }
+  td.ok { color: var(--ok); font-weight: 600; } td.ng { color: var(--ng); font-weight: 600; }
+  .tablewrap { overflow-x: auto; }
+  #log { width: 100%; height: 170px; font-family: Consolas, monospace; font-size: 12px;
+         border: 1px solid var(--line); border-radius: 6px; padding: 6px; resize: vertical; }
+</style>
+</head>
+<body>
+<main>
+  <h1>USB吸い出し 速度テスト</h1>
+  <p class="sub">UNO R4 WiFi から PC へ、USB経由でどこまで速く・取りこぼしなくデータを送れるかを測ります（サーボは動きません）。</p>
+
+  <div id="unsupported" class="card warn hidden">
+    このブラウザは USB シリアル通信（Web Serial）に対応していません。<b>PC版の Google Chrome または Microsoft Edge</b> で開いてください。
+  </div>
+
+  <div class="card">
+    <h2>手順</h2>
+    <ol>
+      <li>テスト用スケッチ <code>PMX_SerialSpeedTest.ino</code> を書き込んだ Arduino を USB で PC につなぐ（バッテリーは OFF のままでよい）。Arduino IDE のシリアルモニタは閉じておく</li>
+      <li>「デバイスに接続」を押し、一覧から UNO R4 WiFi を選ぶ</li>
+      <li>データ量と通信速度を選んで「テスト開始」を押し、保存先フォルダを選ぶ</li>
+      <li>終わると、結果の表と同じ内容が保存先に <code>…_summary.csv</code> として保存される</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>1. 接続</h2>
+    <div class="row">
+      <button id="btnConnect" class="primary">デバイスに接続</button>
+      <span>状態：<span id="connStatus" class="status">未接続</span></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. テスト条件</h2>
+    <div class="row">
+      <label class="title" for="selSize">データ量</label>
+      <select id="selSize">
+        <option value="938">治療10分ぶん（約0.48 MB）</option>
+        <option value="5625" selected>治療1時間ぶん（約2.9 MB）</option>
+        <option value="39375">治療1時間×7日ぶん（約20 MB）</option>
+      </select>
+      <span class="hint">生波形 50Hz・16B/サンプル（800 B/s）換算</span>
+    </div>
+    <div class="row">
+      <label class="title">通信速度 [bps]</label>
+      <div class="bauds" id="baudBoxes"></div>
+    </div>
+    <div class="row">
+      <label class="title" for="inpSd">ブロックごとの待ち時間</label>
+      <input type="number" id="inpSd" min="0" max="500000" step="1000" value="0">
+      <span class="hint">µs（0〜500000）。0＝最速。SD読み出しの模擬は 1000 前後、流量を落とす切り分けは 50000〜200000</span>
+    </div>
+    <div class="row">
+      <label class="title"></label>
+      <span class="hint" id="rateHint"></span>
+    </div>
+    <div class="row">
+      <label class="title" for="chkCsv">受信データの保存</label>
+      <label><input type="checkbox" id="chkCsv" checked> 速度ごとに受信データを CSV で保存する</label>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3. 実行</h2>
+    <div class="buttons">
+      <button id="btnStart" class="primary" disabled>テスト開始（保存先フォルダを選ぶ）</button>
+      <button id="btnAbort" class="danger" disabled>中止</button>
+    </div>
+    <div class="hint" id="lastDirInfo"></div>
+    <div class="bar"><div id="barFill"></div></div>
+    <div id="progressText" class="hint">待機中</div>
+  </div>
+
+  <div class="card">
+    <h2>4. 結果</h2>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th>通信速度[bps]</th><th class="l">判定</th><th>受信量[MB]</th><th>時間[s]</th>
+            <th>実効[kB/s]</th><th>理論比</th><th>CRC誤り</th><th>順序誤り</th><th>記述子混入</th><th>20MB換算</th>
+          </tr>
+        </thead>
+        <tbody id="resultBody"><tr><td class="l" colspan="10">まだ結果はありません</td></tr></tbody>
+      </table>
+    </div>
+    <p class="hint">理論比＝実効速度 ÷（通信速度÷10）。20MB換算＝治療1時間×7日ぶんをこの速度で吸い出したときの所要時間。記述子混入＝USB中継（ESP32-S3）がUSBの文字列記述子をデータに混ぜた回数（2026-12-10 に確認した不具合）。</p>
+  </div>
+
+  <div class="card">
+    <h2>ログ</h2>
+    <textarea id="log" readonly></textarea>
+  </div>
+</main>
+
+<script>
+'use strict';
+
+// ===== スケッチ PMX_SerialSpeedTest.ino と必ず一致させる定数 =====
+// ※ 1200 / 2400 bps は ESP32-S3 側でリセットに使われるため絶対に入れない
+const ALLOWED_BAUDS = [115200, 230400, 460800, 921600, 1000000, 1500000, 2000000];
+// 3000000 は外した（2026-12-10：受信途絶。3Mbpsではコマンドの文字も欠け、切替できず取り残される）
+const DEFAULT_CHECKED = [115200, 460800, 921600, 2000000];
+const DEFAULT_BAUD = 115200;
+const RECORD_BYTES = 16, RECORDS_PER_BLOCK = 32, PAYLOAD_BYTES = 512, BLOCK_BYTES = 516;
+const SAMPLE_PERIOD_MS = 20;
+const MAX_BLOCK_WAIT_US = 500000;     // ブロックごとの待ち時間の上限（スケッチの MAX_BLOCK_WAIT_US と同じ）
+const ARDUINO_VID = 0x2341;           // Arduino公式VID（eval/data_logger.py の自動検出と同じ）
+const IDLE_TIMEOUT_MS = 3000;         // 転送中にこの時間データが来なければ「受信途絶」
+const REF_BYTES_20MB = 39375 * PAYLOAD_BYTES;   // 治療1時間×7日ぶん（本体のみ）
+
+// ===== 画面要素 =====
+const $ = (id) => document.getElementById(id);
+const logBox = $('log');
+
+// ログ欄に時刻付きで1行追加する
+function log(msg) {
+  const t = new Date().toLocaleTimeString('ja-JP');
+  logBox.value += `[${t}] ${msg}\n`;
+  logBox.scrollTop = logBox.scrollHeight;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ===== 前回の保存先フォルダを覚える（IndexedDB） =====
+// showDirectoryPicker の id による記憶は file:// で開いた場合などに効かないことがあるため、
+// 選んだフォルダのハンドルを自分で保存し、次回は startIn に渡してそのフォルダから開く
+const IDB_NAME = 'pmx-usb-speedtest', IDB_STORE = 'kv', IDB_KEY_DIR = 'lastDir';
+let lastDirHandle = null;   // 起動時に読み込んでおく（クリック直後の待ち時間を作らないため）
+
+// IndexedDB を開く（初回はストアを作る）
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+// key の値を読む（失敗したら undefined）
+async function idbGet(key) {
+  try {
+    const db = await idbOpen();
+    return await new Promise((resolve, reject) => {
+      const req = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) { return undefined; }
+}
+// key に値を書く（失敗しても動作は続ける）
+async function idbSet(key, value) {
+  try {
+    const db = await idbOpen();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) { log('保存先フォルダを記憶できませんでした：' + e.message); }
+}
+// 前回の保存先の表示を更新する
+function showLastDir() {
+  $('lastDirInfo').textContent = lastDirHandle
+    ? `前回の保存先：${lastDirHandle.name}（テスト開始時、このフォルダを開いた状態で選択画面が出ます）`
+    : '';
+}
+// 保存先フォルダを選ぶ。前回のフォルダがあればそこを開いた状態で始める
+async function pickSaveDir() {
+  const opts = { id: 'pmx-usb-speedtest', mode: 'readwrite' };
+  let dir;
+  if (lastDirHandle) {
+    try {
+      dir = await window.showDirectoryPicker({ ...opts, startIn: lastDirHandle });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      // 前回のフォルダが消された等で開けない場合は、指定なしで開き直す
+      dir = await window.showDirectoryPicker(opts);
+    }
+  } else {
+    dir = await window.showDirectoryPicker(opts);
+  }
+  lastDirHandle = dir;
+  showLastDir();
+  await idbSet(IDB_KEY_DIR, dir);
+  return dir;
+}
+
+// ===== USB記述子の混入検出 =====
+// 2026-12-10 の試験で、ESP32-S3（USB中継）のUSBスタックが USB文字列記述子
+// （例：1e 03 'T'00 'i'00 'n'00 'y'00 … ＝ "TinyUSB Device"）をデータの中に混ぜる現象を確認した。
+// CRC誤りのブロック（直前ブロックの末尾とつなげて）から「長さ, 0x03, UTF-16の英数字×4文字以上」を探す
+function findDescriptorInjection(prevTail, blk) {
+  const buf = new Uint8Array(prevTail.length + blk.length);
+  buf.set(prevTail, 0); buf.set(blk, prevTail.length);
+  const printable = (c) => c >= 0x20 && c < 0x7F;
+  for (let i = 0; i + 10 <= buf.length; i++) {
+    if (buf[i + 1] !== 0x03) continue;
+    const len = buf[i];
+    if (len < 10 || len > 64 || (len & 1)) continue;
+    if (i + len <= prevTail.length) continue;   // 直前ブロックだけに収まる混入は前回検出済み
+    let n = 0, s = '';
+    for (let j = i + 2; j + 1 < buf.length && j < i + len; j += 2) {
+      if (!printable(buf[j]) || buf[j + 1] !== 0x00) break;
+      s += String.fromCharCode(buf[j]); n++;
+    }
+    if (n >= 4) return s;
+  }
+  return null;
+}
+
+// ===== CRC誤りブロックの末尾4バイトの診断 =====
+// 2026-12-10 の試験で、本体は無傷のまま最終ブロックの末尾だけが欠け、後ろの END 行の文字が
+// ブロックにずれ込んだ。これを「化け」と区別するため、受信した末尾4バイト（ブロック番号＋CRC）を
+// 期待値と並べてログに出す。受信側に 'E' 'N' 'D' ',' などの英字が見えれば、欠けてずれ込んだと分かる
+// ※ 期待CRCは「受信した本体」から計算するため、本体まで壊れている場合は参考値
+const MAX_TRAILER_LOGS = 10;   // 1回の試験でログに出す件数の上限（ずれが続くと以降すべて誤りになるため）
+// バイト列を "1e 03 54 …" 形式の16進文字列にする
+function hexBytes(u8) { return Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join(' '); }
+// バイト列を表示可能な英数字だけ残した文字列にする（それ以外は '.'）
+function asciiView(u8) { return Array.from(u8, (b) => (b >= 0x20 && b < 0x7F ? String.fromCharCode(b) : '.')).join(''); }
+// CRC誤りブロックの末尾4バイトを「受信／期待」の形で説明する文字列を返す
+function describeTrailer(blk, blockNo) {
+  const got = blk.subarray(PAYLOAD_BYTES, BLOCK_BYTES);
+  const exp = new Uint8Array(4);
+  const dv = new DataView(exp.buffer);
+  dv.setUint16(0, blockNo & 0xFFFF, true);
+  dv.setUint16(2, crc16(blk, PAYLOAD_BYTES), true);
+  return `受信 ${hexBytes(got)}（"${asciiView(got)}"）／期待 ${hexBytes(exp)}（番号${blockNo}＋受信本体から計算したCRC）`;
+}
+
+// ===== CRC-16/CCITT-FALSE（スケッチと同じ） =====
+const CRC_TABLE = (() => {
+  const t = new Uint16Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i << 8;
+    for (let b = 0; b < 8; b++) c = (c & 0x8000) ? ((c << 1) ^ 0x1021) & 0xFFFF : (c << 1) & 0xFFFF;
+    t[i] = c;
+  }
+  return t;
+})();
+// data[0..len) の CRC を返す
+function crc16(data, len) {
+  let crc = 0xFFFF;
+  for (let i = 0; i < len; i++) crc = ((crc << 8) ^ CRC_TABLE[((crc >> 8) ^ data[i]) & 0xFF]) & 0xFFFF;
+  return crc;
+}
+
+// ===== シリアルポートの読み書きをまとめたクラス =====
+// 受信データを内部の待ち行列にため、「1行読む」「nバイト読む」をタイムアウト付きで行う
+class SerialLink {
+  constructor(port) {
+    this.port = port; this.baud = null; this.isOpen = false;
+    this.reader = null; this.writer = null; this.pending = null;
+    this.chunks = []; this.head = 0; this.len = 0;
+    this.decoder = new TextDecoder(); this.encoder = new TextEncoder();
+  }
+  // 指定の通信速度でポートを開く（受信バッファは大きめにとる）
+  async open(baud) {
+    await this.port.open({ baudRate: baud, bufferSize: 4 * 1024 * 1024 });
+    this.baud = baud; this.isOpen = true;
+    this.reader = this.port.readable.getReader();
+    this.writer = this.port.writable.getWriter();
+    this.pending = null; this.clear();
+  }
+  // ポートを閉じる（読み取り待ちを取り消してから閉じる）
+  async close() {
+    if (!this.isOpen) return;
+    this.isOpen = false;
+    try { await this.reader.cancel(); } catch (e) {}
+    try { if (this.pending) await this.pending; } catch (e) {}
+    try { this.reader.releaseLock(); } catch (e) {}
+    try { this.writer.releaseLock(); } catch (e) {}
+    try { await this.port.close(); } catch (e) {}
+    this.pending = null; this.clear();
+  }
+  clear() { this.chunks = []; this.head = 0; this.len = 0; }
+  // 受信を1回待つ。timeoutMs 以内に何も来なければ false
+  async fill(timeoutMs) {
+    if (!this.pending) this.pending = this.reader.read();
+    let timer;
+    const to = new Promise((r) => { timer = setTimeout(() => r(null), Math.max(1, timeoutMs)); });
+    const r = await Promise.race([this.pending, to]);
+    clearTimeout(timer);
+    if (r === null) return false;
+    this.pending = null;
+    if (r.done) throw new Error('ポートが閉じられました（USBが抜けた可能性があります）');
+    if (r.value && r.value.length) { this.chunks.push(r.value); this.len += r.value.length; }
+    return true;
+  }
+  // 待ち行列の先頭から n バイト取り出す
+  take(n) {
+    const out = new Uint8Array(n);
+    let o = 0;
+    while (o < n) {
+      const c = this.chunks[0];
+      const k = Math.min(c.length - this.head, n - o);
+      out.set(c.subarray(this.head, this.head + k), o);
+      o += k; this.head += k;
+      if (this.head >= c.length) { this.chunks.shift(); this.head = 0; }
+    }
+    this.len -= n;
+    return out;
+  }
+  // 待ち行列内の最初の改行の位置（先頭からのバイト数）。なければ -1
+  newlineIndex() {
+    let pos = 0;
+    for (let ci = 0; ci < this.chunks.length; ci++) {
+      const c = this.chunks[ci], start = (ci === 0) ? this.head : 0;
+      const idx = c.indexOf(10, start);
+      if (idx >= 0) return pos + (idx - start);
+      pos += c.length - start;
+    }
+    return -1;
+  }
+  // 1行読む（改行は除く）。timeoutMs 以内に来なければ null
+  async readLine(timeoutMs) {
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      const i = this.newlineIndex();
+      if (i >= 0) return this.decoder.decode(this.take(i + 1)).replace(/[\r\n]+$/, '');
+      const remain = deadline - performance.now();
+      if (remain <= 0) return null;
+      await this.fill(remain);
+    }
+  }
+  // 先頭が prefixes のどれかで始まる行が来るまで読む（それ以外の行は捨てる）
+  // onSkip を渡すと、捨てた行ごとに onSkip(行) を呼ぶ（診断用）
+  async waitLine(prefixes, timeoutMs, onSkip) {
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      const remain = deadline - performance.now();
+      if (remain <= 0) return null;
+      const line = await this.readLine(remain);
+      if (line === null) return null;
+      const s = line.trim();
+      if (prefixes.some((p) => s.startsWith(p))) return s;
+      if (onSkip) onSkip(line);
+    }
+  }
+  // n バイト読む。idleTimeoutMs の間なにも届かなければ null（受信途絶）
+  async readBytes(n, idleTimeoutMs) {
+    while (this.len < n) {
+      if (!(await this.fill(idleTimeoutMs))) return null;
+    }
+    return this.take(n);
+  }
+  // ms の間に届いたものを捨てる（速度切替直後のゴミ取り）
+  async discardFor(ms) {
+    const end = performance.now() + ms;
+    while (performance.now() < end) await this.fill(end - performance.now());
+    this.clear();
+  }
+  // 文字列を送る
+  async send(text) { await this.writer.write(this.encoder.encode(text)); }
+}
+
+// ===== 状態 =====
+let port = null;        // ユーザーが選んだシリアルポート
+let link = null;        // SerialLink
+let busy = false;       // テスト実行中
+let abortFlag = false;  // 中止ボタンが押された
+let bridgeFw = '';      // ESP32-S3（USB中継）ファームのバージョン（スケッチの I コマンドで取得）
+const results = [];
+const PROGRESS_LOG_MS = 30000;   // 転送中、この間隔で進捗をログに残す（切断時刻の手がかり）
+
+// 接続状態の表示を更新する
+function setConn(text, cls) {
+  const el = $('connStatus');
+  el.textContent = text; el.className = 'status' + (cls ? ' ' + cls : '');
+}
+// ボタンの有効・無効を状態に合わせる
+function refreshButtons() {
+  $('btnConnect').disabled = busy;
+  $('btnStart').disabled = busy || !port;
+  $('btnAbort').disabled = !busy;
+}
+
+// PONG が返るまで P を送る（tries 回まで）。成功時は応答行、失敗時は null
+async function ping(tries) {
+  for (let i = 0; i < tries; i++) {
+    await link.send('\nP\n');
+    const line = await link.waitLine(['PONG'], 500);
+    if (line) return line;
+  }
+  return null;
+}
+
+// スケッチが今どの通信速度で待っているかを探して開く（115200から順に試す）
+async function probe() {
+  const order = [DEFAULT_BAUD, ...ALLOWED_BAUDS.filter((b) => b !== DEFAULT_BAUD)];
+  for (const b of order) {
+    try {
+      await link.open(b);
+    } catch (e) {
+      throw new Error('ポートを開けませんでした。Arduino IDE のシリアルモニタなど、他のソフトが使っていないか確認してください（' + e.message + '）');
+    }
+    await sleep(200);
+    await link.discardFor(100);
+    if (await ping(2)) return b;
+    await link.close();
+  }
+  return null;
+}
+
+// ESP32-S3ファームのバージョンをスケッチに問い合わせてログに残す
+async function queryInfo() {
+  await link.send('\nI\n');
+  const line = await link.waitLine(['INFO,', 'ERR'], 2000);
+  if (line && line.startsWith('INFO,')) {
+    const [, fw, latest] = line.split(',');
+    bridgeFw = fw;
+    let note = '';
+    if (fw === '99.99.99') note = ' ※取得失敗';
+    else if (fw !== latest) note = ' ※ライブラリ想定の最新版と異なる（ファームウェアアップデーターで更新を検討）';
+    log(`ESP32-S3（USB中継）ファーム：${fw}（ライブラリ想定の最新版 ${latest}）${note}`);
+  } else {
+    bridgeFw = '不明';
+    log('ESP32-S3ファームのバージョンを取得できませんでした（テスト用スケッチが古い可能性）');
+  }
+}
+
+// USBが切れた後の後始末：ポートを閉じ、「デバイスに接続」からやり直す状態にする
+async function markLost() {
+  try { if (link) await link.close(); } catch (e) {}
+  port = null;
+  setConn('切断（「デバイスに接続」からやり直してください）', 'ng');
+  refreshButtons();
+}
+
+// 接続ボタン：ポートを選んで、スケッチと通信できるか確認する
+async function connect() {
+  if (!('serial' in navigator)) return;
+  try {
+    busy = true; refreshButtons();
+    if (link) await link.close();
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ARDUINO_VID }] });
+    link = new SerialLink(port);
+    setConn('確認中…');
+    const b = await probe();
+    if (b === null) {
+      setConn('応答なし（テスト用スケッチが書き込まれているか確認）', 'ng');
+      log('どの通信速度でも PONG が返りませんでした。PMX_SerialSpeedTest.ino が書き込まれているか確認してください。');
+      port = null;
+    } else {
+      setConn(`接続済み（${b.toLocaleString()} bps）`, 'ok');
+      log(`接続しました（スケッチは ${b} bps で応答）`);
+      await queryInfo();
+    }
+  } catch (e) {
+    if (e.name === 'NotFoundError') log('ポートの選択がキャンセルされました');
+    else { log('接続エラー：' + e.message); setConn('エラー', 'ng'); }
+  } finally {
+    busy = false; refreshButtons();
+  }
+}
+
+// 通信速度を b に切り替える。成功で true、スケッチが115200へ戻った場合は false、通信不能なら例外
+async function switchBaud(b) {
+  if (link.baud === b) return true;
+  await link.send(`\nB,${b}\n`);
+  const ok = await link.waitLine(['OK,', 'ERR'], 1500);
+  if (!ok || !ok.startsWith('OK,')) throw new Error(`速度切替コマンドが受け付けられませんでした（${ok || '応答なし'}）`);
+  await sleep(60);
+  await link.close();
+  await link.open(b);
+  await sleep(200);
+  await link.discardFor(100);
+  if (await ping(5)) return true;
+
+  // PC側の速度に追従できなかった → スケッチは8秒後に115200へ自動復帰するので、それを待つ
+  log(`${b} bps への切替を確認できませんでした。スケッチの自動復帰（115200 bps）を待ちます…`);
+  await link.close();
+  await link.open(DEFAULT_BAUD);
+  const t0 = performance.now();
+  while (performance.now() - t0 < 12000) {
+    if (await ping(1)) { log('115200 bps で復帰しました'); return false; }
+  }
+  throw new Error('デバイスと通信できなくなりました。USBケーブルを挿し直してから「デバイスに接続」をやり直してください');
+}
+
+// 進捗表示を更新する
+function showProgress(baud, gotBlocks, totalBlocks, t0) {
+  const mb = (gotBlocks * BLOCK_BYTES) / 1e6, totalMb = (totalBlocks * BLOCK_BYTES) / 1e6;
+  const sec = (performance.now() - t0) / 1000;
+  const rate = sec > 0 ? (gotBlocks * BLOCK_BYTES) / sec : 0;
+  const remain = rate > 0 ? ((totalBlocks - gotBlocks) * BLOCK_BYTES) / rate : 0;
+  const pct = totalBlocks ? (100 * gotBlocks) / totalBlocks : 0;
+  $('barFill').style.width = pct.toFixed(1) + '%';
+  $('progressText').textContent =
+    `${baud.toLocaleString()} bps：${mb.toFixed(2)} / ${totalMb.toFixed(2)} MB（${pct.toFixed(0)}%）` +
+    `　実効 ${(rate / 1000).toFixed(1)} kB/s　残り約 ${fmtDuration(remain)}`;
+}
+
+// 秒数を「◯分◯秒」形式にする
+function fmtDuration(sec) {
+  if (!isFinite(sec)) return '—';
+  sec = Math.round(sec);
+  const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+  if (h > 0) return `${h}時間${m}分`;
+  if (m > 0) return `${m}分${s}秒`;
+  return `${s}秒`;
+}
+
+// 1つの通信速度でテストを行い、結果オブジェクトを返す（受信ブロックは store に入れる）
+// USB切断などの例外が起きても、その時点までの受信量・経過時間を res に残して返す（res.fatal に例外を入れる）
+async function runOne(baud, blocks, sdUs, store) {
+  const res = { baud, status: '', blocks: 0, sec: 0, rate: 0, crcErr: 0, seqErr: 0, firstErrBlock: '',
+                inject: 0, injectInfo: '', errMsg: '', fatal: null };
+  let t0 = null;
+  try {
+    await transferOne(res, blocks, sdUs, store, (t) => { t0 = t; });
+  } catch (e) {
+    res.fatal = e;
+    res.errMsg = e.message;
+    const lost = e.name === 'NetworkError' || /lost|閉じられ/.test(e.message);
+    if (t0 === null) res.status = lost ? '開始前に切断' : '開始前にエラー';
+    else res.status = lost ? '転送中に切断' : '転送中にエラー';
+    if (t0 !== null) {
+      res.sec = (performance.now() - t0) / 1000;
+      res.rate = res.sec > 0 ? (res.blocks * BLOCK_BYTES) / res.sec : 0;
+    }
+    log(`!! ${baud} bps：${res.status}（${e.message}）`);
+    if (t0 !== null) {
+      log(`   切断時点：受信 ${res.blocks} / ${blocks} ブロック（${((res.blocks * BLOCK_BYTES) / 1e6).toFixed(2)} MB）、` +
+          `転送開始から ${res.sec.toFixed(1)} 秒、それまでの実効 ${(res.rate / 1000).toFixed(1)} kB/s、` +
+          `CRC誤り ${res.crcErr}、順序誤り ${res.seqErr}`);
+    }
+  }
+  return res;
+}
+
+// runOne の本体：速度切替 → 転送 → 検証。onStart(t0) で転送開始時刻を呼び出し元に伝える
+async function transferOne(res, blocks, sdUs, store, onStart) {
+  const baud = res.baud;
+  log(`--- ${baud} bps：切替中 ---`);
+  if (!(await switchBaud(baud))) { res.status = '切替失敗'; return; }
+
+  await link.send(`\nT,${blocks},${sdUs}\n`);
+  const st = await link.waitLine(['START,', 'ERR'], 3000);
+  if (!st || !st.startsWith('START,')) { res.status = '開始失敗'; log(`開始できませんでした（${st || '応答なし'}）`); return; }
+
+  const t0 = performance.now();
+  onStart(t0);
+  log(`${baud} bps：転送開始（${blocks} ブロック、${((blocks * BLOCK_BYTES) / 1e6).toFixed(2)} MB）`);
+  let lastUi = 0, lastLog = t0;
+  let prevTail = new Uint8Array(0);
+  let trailerLogs = 0;   // 末尾4バイトの診断ログを出した件数
+  for (let i = 0; i < blocks; i++) {
+    if (abortFlag) { res.status = '中止'; break; }
+    const blk = await link.readBytes(BLOCK_BYTES, IDLE_TIMEOUT_MS);
+    if (!blk) { res.status = '受信途絶'; break; }
+    res.blocks++;
+    // 検証：CRC → ブロック番号 → 先頭レコードの時刻ms（＝通し番号×20ms）
+    const dv = new DataView(blk.buffer);
+    const crcOk = crc16(blk, PAYLOAD_BYTES) === dv.getUint16(PAYLOAD_BYTES + 2, true);
+    if (!crcOk) {
+      res.crcErr++;
+      if (res.firstErrBlock === '') res.firstErrBlock = i;
+      if (trailerLogs < MAX_TRAILER_LOGS) {
+        log(`   ブロック ${i} のCRC誤り：末尾4バイト ${describeTrailer(blk, i)}`);
+        if (++trailerLogs === MAX_TRAILER_LOGS) log('   （末尾4バイトのログはここまで。以降は件数のみ集計）');
+      }
+      const inj = findDescriptorInjection(prevTail, blk);
+      if (inj !== null) {
+        res.inject++;
+        if (!res.injectInfo) res.injectInfo = `ブロック${i}:"${inj}"`;
+        log(`   ※ ブロック ${i} に USB記述子らしきデータの混入を検出（"${inj}"）`);
+      }
+    } else {
+      const noOk = dv.getUint16(PAYLOAD_BYTES, true) === (i & 0xFFFF);
+      const tOk = dv.getUint32(0, true) === ((i * RECORDS_PER_BLOCK * SAMPLE_PERIOD_MS) >>> 0);
+      if (!noOk || !tOk) {
+        res.seqErr++;
+        if (res.firstErrBlock === '') res.firstErrBlock = i;
+      }
+    }
+    if (store) store.push(blk);
+    prevTail = blk.subarray(BLOCK_BYTES - 64);
+    const now = performance.now();
+    if (now - lastUi > 200) { showProgress(baud, i + 1, blocks, t0); lastUi = now; }
+    if (now - lastLog > PROGRESS_LOG_MS) {
+      log(`   ${baud} bps：${((res.blocks * BLOCK_BYTES) / 1e6).toFixed(2)} MB 受信（${((now - t0) / 1000).toFixed(0)} 秒経過、` +
+          `誤り CRC ${res.crcErr}／順序 ${res.seqErr}）`);
+      lastLog = now;
+    }
+  }
+  res.sec = (performance.now() - t0) / 1000;
+  res.rate = res.sec > 0 ? (res.blocks * BLOCK_BYTES) / res.sec : 0;
+  showProgress(baud, res.blocks, blocks, t0);
+
+  if (res.status === '') {
+    // END 行を待つ。途中で読み捨てた行はログに残す（先頭が欠けた "ND,…" などが見えれば、何バイト欠けたか分かる）
+    let skipped = 0;
+    const end = await link.waitLine(['END,'], 3000, (line) => {
+      if (skipped++ < 5) {
+        const shown = line.replace(/[\r\n]+$/, '').replace(/[^\x20-\x7E]/g, '.').slice(0, 120);
+        log(`   END 待ちで読み捨てた行："${shown}"`);
+      }
+    });
+    if (end) {
+      const devMs = Number(end.split(',')[2]);
+      log(`END 受信（Arduino側の送信時間 ${(devMs / 1000).toFixed(2)} s）`);
+    } else {
+      log('END 行を受信できませんでした（末尾の取りこぼしの可能性）');
+      // 改行が来ずに残ったバイトがあれば、それも見せる
+      if (link.len > 0) {
+        const rest = link.take(Math.min(link.len, 64));
+        log(`   受信待ちに残っていたバイト：${hexBytes(rest)}（"${asciiView(rest)}"）`);
+      }
+    }
+    res.status = (res.crcErr === 0 && res.seqErr === 0 && end) ? 'OK' : '誤りあり';
+  } else {
+    // 途中で終わった場合：スケッチに中止を伝え、残りを捨ててから応答を確認する
+    try { await link.send('X'); } catch (e) {}
+    await link.discardFor(1500);
+    if (!(await ping(3))) log('中止後の応答確認に失敗しました');
+  }
+  log(`${baud} bps：${res.status}　${(res.rate / 1000).toFixed(1)} kB/s　CRC誤り ${res.crcErr}　順序誤り ${res.seqErr}`
+      + (res.firstErrBlock !== '' ? `（最初の誤り：ブロック ${res.firstErrBlock}）` : ''));
+}
+
+// 受信ブロックを解読して CSV ファイルに書き出す（数万行ずつまとめて書く）
+async function writeDataCsv(dir, name, store) {
+  const fh = await dir.getFileHandle(name, { create: true });
+  const w = await fh.createWritable();
+  await w.write('t_ms,cycle,phase,mode,pos_deg,speed_deg_s,torque_mNm,current_mA\n');
+  let parts = [];
+  for (let bi = 0; bi < store.length; bi++) {
+    const dv = new DataView(store[bi].buffer);
+    for (let r = 0; r < RECORDS_PER_BLOCK; r++) {
+      const o = r * RECORD_BYTES;
+      parts.push(
+        dv.getUint32(o, true) + ',' + dv.getUint16(o + 4, true) + ',' + dv.getUint8(o + 6) + ',' +
+        dv.getUint8(o + 7) + ',' + (dv.getInt16(o + 8, true) / 100).toFixed(2) + ',' +
+        (dv.getInt16(o + 10, true) / 10).toFixed(1) + ',' + dv.getInt16(o + 12, true) + ',' +
+        dv.getInt16(o + 14, true));
+    }
+    if (parts.length >= 32000) { await w.write(parts.join('\n') + '\n'); parts = []; }
+  }
+  if (parts.length) await w.write(parts.join('\n') + '\n');
+  await w.close();
+}
+
+// 結果一覧を CSV で保存する（Excel で文字化けしないよう BOM 付き）
+// ※ 列は eval/usb_speed_receiver.py の summary と揃えている（receiver 列で受信側を区別）
+async function writeSummaryCsv(dir, name, rows, blocks, waitUs) {
+  // 文字列にカンマや引用符が入っても列がずれないよう、" で囲んで中の " は "" にする
+  const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
+  const head = 'receiver,baud_bps,result,received_MB,seconds,effective_kBps,ratio_to_theory,crc_errors,seq_errors,first_error_block,descriptor_injections,first_injection,est_20MB_min,blocks_requested,block_wait_us,bridge_fw,error_message';
+  const lines = rows.map((r) => [
+    'chrome', r.baud, q(r.status), ((r.blocks * BLOCK_BYTES) / 1e6).toFixed(3), r.sec.toFixed(2),
+    (r.rate / 1000).toFixed(2), (r.rate / (r.baud / 10)).toFixed(3), r.crcErr, r.seqErr, r.firstErrBlock,
+    r.inject, q(r.injectInfo),
+    r.rate > 0 ? (REF_BYTES_20MB * (BLOCK_BYTES / PAYLOAD_BYTES) / r.rate / 60).toFixed(1) : '',
+    blocks, waitUs, q(bridgeFw), q(r.errMsg)].join(','));
+  const fh = await dir.getFileHandle(name, { create: true });
+  const w = await fh.createWritable();
+  await w.write('﻿' + head + '\n' + lines.join('\n') + '\n');
+  await w.close();
+}
+
+// 結果の表を描き直す
+function renderResults() {
+  const tb = $('resultBody');
+  if (!results.length) { tb.innerHTML = '<tr><td class="l" colspan="10">まだ結果はありません</td></tr>'; return; }
+  tb.innerHTML = results.map((r) => {
+    const est = r.rate > 0 ? fmtDuration(REF_BYTES_20MB * (BLOCK_BYTES / PAYLOAD_BYTES) / r.rate) : '—';
+    const cls = r.status === 'OK' ? 'ok' : 'ng';
+    return `<tr><td>${r.baud.toLocaleString()}</td><td class="l ${cls}">${r.status}</td>` +
+      `<td>${((r.blocks * BLOCK_BYTES) / 1e6).toFixed(2)}</td><td>${r.sec.toFixed(1)}</td>` +
+      `<td>${(r.rate / 1000).toFixed(1)}</td><td>${(100 * r.rate / (r.baud / 10)).toFixed(0)}%</td>` +
+      `<td>${r.crcErr}</td><td>${r.seqErr}</td><td>${r.inject}</td><td>${est}</td></tr>`;
+  }).join('');
+}
+
+// 現在時刻を「YYYYMMDD_HHMMSS」にする（ファイル名用）
+function stamp() {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+// テスト開始ボタン：保存先フォルダを選び、選んだ通信速度を順に試す
+async function startTest() {
+  const bauds = ALLOWED_BAUDS.filter((b) => $('baud_' + b).checked);
+  if (!bauds.length) { alert('通信速度を1つ以上選んでください'); return; }
+  const blocks = Number($('selSize').value);
+  const sdUs = Math.max(0, Math.min(MAX_BLOCK_WAIT_US, Math.round(Number($('inpSd').value) || 0)));
+  const saveCsv = $('chkCsv').checked;
+
+  let dir;
+  try {
+    dir = await pickSaveDir();
+  } catch (e) {
+    if (e.name === 'AbortError') { log('保存先の選択がキャンセルされました'); return; }
+    alert('保存先フォルダを選べませんでした：' + e.message); return;
+  }
+
+  busy = true; abortFlag = false; refreshButtons();
+  const ts = stamp();
+  const runRows = [];
+  try {
+    if (!link || !link.isOpen) {
+      setConn('確認中…');
+      const b = await probe();
+      if (b === null) throw new Error('デバイスが応答しません。「デバイスに接続」からやり直してください');
+      await queryInfo();
+    }
+    log(`テスト開始：${bauds.join(' / ')} bps、${blocks} ブロック（${(blocks * BLOCK_BYTES / 1e6).toFixed(2)} MB）、待ち時間 ${sdUs} µs/ブロック、ESP32-S3ファーム ${bridgeFw || '不明'}`);
+    for (const b of bauds) {
+      if (abortFlag) break;
+      const store = saveCsv ? [] : null;
+      const r = await runOne(b, blocks, sdUs, store);
+      results.push(r); runRows.push(r); renderResults();
+      if (!r.fatal) setConn(`接続済み（${link.baud.toLocaleString()} bps）`, 'ok');
+      // 途中で終わった回も、受け取れた分は保存する（ファイル名に _partial を付ける）
+      if (store && store.length) {
+        const name = `speedtest_${ts}_${b}bps${r.status === 'OK' ? '' : '_partial'}.csv`;
+        $('progressText').textContent = `${name} を保存中…`;
+        await writeDataCsv(dir, name, store);
+        log(`保存：${name}`);
+      }
+      if (r.fatal) throw r.fatal;   // 切断・通信不能なら残りの速度は試さない
+    }
+    // 最後は 115200 に戻しておく（次回接続をすぐ成功させるため）
+    if (link.baud !== DEFAULT_BAUD) await switchBaud(DEFAULT_BAUD);
+    setConn(`接続済み（${link.baud.toLocaleString()} bps）`, 'ok');
+    $('progressText').textContent = abortFlag ? '中止しました' : '完了しました';
+  } catch (e) {
+    log('エラーで停止：' + e.message);
+    const lost = e.name === 'NetworkError' || /lost|閉じられ/.test(e.message);
+    if (lost) await markLost();
+    else setConn('エラー', 'ng');
+    $('progressText').textContent = lost
+      ? 'USBが切断されて停止しました（途中までの結果は保存済み。ログ参照）'
+      : 'エラーで停止しました（ログ参照）';
+  } finally {
+    if (runRows.length) {
+      try {
+        const name = `speedtest_${ts}_summary.csv`;
+        await writeSummaryCsv(dir, name, runRows, blocks, sdUs);
+        log(`保存：${name}`);
+      } catch (e) { log('結果CSVの保存に失敗：' + e.message); }
+    }
+    busy = false; refreshButtons();
+  }
+}
+
+// 選択中の各通信速度で、待ち時間を入れたときの流量の目安を表示する
+// 1ブロックの時間 ＝ 送信時間（516B×10ビット÷速度）＋ 待ち時間（Serial.write は送り終えるまで戻らないため足し算）
+function updateRateHint() {
+  const waitUs = Math.max(0, Math.min(MAX_BLOCK_WAIT_US, Number($('inpSd').value) || 0));
+  const bauds = ALLOWED_BAUDS.filter((b) => $('baud_' + b).checked);
+  if (!bauds.length) { $('rateHint').textContent = ''; return; }
+  const parts = bauds.map((b) => {
+    const sec = (BLOCK_BYTES * 10) / b + waitUs / 1e6;
+    return `${b.toLocaleString()}→${(BLOCK_BYTES / sec / 1000).toFixed(1)}`;
+  });
+  $('rateHint').textContent = `流量の目安 [kB/s]：${parts.join('、')}（参考：評価モードの D, 行は約2〜3 kB/s）`;
+}
+
+// ===== 初期化 =====
+(function init() {
+  const box = $('baudBoxes');
+  box.innerHTML = ALLOWED_BAUDS.map((b) =>
+    `<label><input type="checkbox" id="baud_${b}" ${DEFAULT_CHECKED.includes(b) ? 'checked' : ''}>${b.toLocaleString()}</label>`
+  ).join('');
+  ALLOWED_BAUDS.forEach((b) => $('baud_' + b).addEventListener('change', updateRateHint));
+  $('inpSd').addEventListener('input', updateRateHint);
+  updateRateHint();
+
+  if (!('serial' in navigator) || !('showDirectoryPicker' in window)) {
+    $('unsupported').classList.remove('hidden');
+    $('btnConnect').disabled = true;
+    return;
+  }
+  idbGet(IDB_KEY_DIR).then((h) => { if (h) { lastDirHandle = h; showLastDir(); } });
+  $('btnConnect').addEventListener('click', connect);
+  $('btnStart').addEventListener('click', startTest);
+  $('btnAbort').addEventListener('click', () => { abortFlag = true; log('中止を要求しました'); });
+  navigator.serial.addEventListener('disconnect', (ev) => {
+    if (port && ev.target === port) {
+      log('USBが切断されました（OSからデバイスが外れた）');
+      if (!busy) markLost();   // テスト中は runOne 側で途中結果を残してから後始末する
+    }
+  });
+  refreshButtons();
+})();
+</script>
+</body>
+</html>
