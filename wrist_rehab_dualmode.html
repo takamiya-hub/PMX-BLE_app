@@ -210,6 +210,8 @@
         #camPreview { display: block; width: 100%; max-height: 300px; background: #000; border-radius: 6px; margin-top: 8px; object-fit: contain; }
         /* 結果（レポート） */
         .rep-status { font-size: 0.9em; color: #666; }
+        .hist-msg { font-size: 0.9em; color: #28a745; font-weight: bold; overflow-wrap: anywhere; }
+        .hist-msg.err { color: #dc3545; }
         .rep-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }   /* 1 行＝1 つの向き（伸張側｜短縮側） */
         @media (max-width: 520px) { .rep-grid { grid-template-columns: 1fr; } }
         .rep-tile { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; }
@@ -485,6 +487,7 @@
                 <button id="emgStart" class="primary" disabled>● 記録開始</button>
                 <button id="emgStop" disabled>■ 記録停止</button>
                 <button id="emgSave" disabled>保存</button>
+                <button id="emgDelete" class="hidden">この記録を削除</button>
                 <span>経過 <b id="emgElapsed">0</b> 秒</span>
             </div>
         </div>
@@ -529,6 +532,7 @@
                 <button id="histExport" class="hidden">書き出し</button>
                 <button id="histImport" class="hidden">読み込み</button>
                 <input type="file" id="histFile" accept=".json,application/json" class="hidden">
+                <span id="histMsg" class="hist-msg"></span>
             </div>
         </div>
 
@@ -1947,7 +1951,7 @@ const EMGAN = (function () {
         devRows = []; devParams = []; devEvents = []; devRtc = []; devOther = []; devResetStats();
         stallMax = 0;
         recStartPc = performance.now(); recStartDate = new Date();
-        recording = true; unsaved = true;
+        recording = true; unsaved = true; lastSaved = null;
         if (btUsed) { btMode = 'frames'; await btWriter.write(Uint8Array.of(cmd)); btAcq = true; }
         camRecStart();                    // カメラが ON なら動画も撮る
         wakeOn();                         // 記録中は画面を消さない（タブレットで画面が消えると受信が止まりうる）
@@ -1988,9 +1992,12 @@ const EMGAN = (function () {
         const bt = !!btPort, dn = !!devNotifyChar;
         $('emgBtConnect').disabled = bt;
         $('emgBtDisconnect').disabled = !bt || recording;
-        $('emgStart').disabled = recording || (!bt && !dn);
+        $('emgStart').disabled = recording || saving || (!bt && !dn);   // 保存・削除の途中は次の記録を始めない
         $('emgStop').disabled = !recording;
         $('emgSave').disabled = recording || saving || !((rec && rec.count > 0) || devRows.length > 0);
+        $('emgSave').classList.toggle('hidden', !!dataDir);     // 保存先フォルダがあれば停止時に自動で保存するので「保存」は出さない
+        $('emgDelete').classList.toggle('hidden', !lastSaved);  // 自動で保存した直後の記録だけ消せる
+        $('emgDelete').disabled = recording || saving;
         $('dirPick').disabled = recording || saving;
         $('dirAllow').disabled = recording || saving;
         for (let i = 0; i < 6; i++) { $(`emgCh${i}`).disabled = recording; $(`emgChn${i}`).disabled = recording; $(`emgChr${i}`).disabled = recording; }
@@ -2312,6 +2319,148 @@ const EMGAN = (function () {
         return +(f.cap !== null ? f.cap : f.disp).toFixed(2);
     }
 
+    // ==MP4FIX== 録画した MP4 を通常の MP4（先頭に全体の長さとコマの目次を持つ形）に組み替える。
+    // Chrome の MediaRecorder の MP4 は細切れ形式（fragmented MP4）で、全体の長さ（mvhd）が 0 のまま＝
+    // プレイヤーのシークバーの長さがおかしくなり、シークもしにくい（2026-12-16 実機の録画で確認）。
+    // 映像のデータ（各コマ）はそのまま使い、再圧縮しない。コマの間隔も元のまま（先頭のコマは時刻 0）。
+    // 引数は録画データ全体（Uint8Array）。戻り値 { parts: Blob に渡す部品, duration_s, samples }。
+    // 想定外の形なら例外を投げる（呼び出し側で元のまま保存する）
+    function mp4Defrag(u8) {
+        const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+        // [start, end) の中の箱（box）を並べる
+        const boxes = (start, end) => {
+            const out = [];
+            for (let o = start; o + 8 <= end;) {
+                let size = dv.getUint32(o), hdr = 8;
+                if (size === 1) { size = Number(dv.getBigUint64(o + 8)); hdr = 16; } else if (size === 0) size = end - o;
+                if (size < hdr || o + size > end) throw new Error('箱の大きさが不正');
+                out.push({ type: String.fromCharCode(u8[o + 4], u8[o + 5], u8[o + 6], u8[o + 7]), start: o, body: o + hdr, end: o + size });
+                o += size;
+            }
+            return out;
+        };
+        const kids = (b) => boxes(b.body, b.end);
+        const one = (list, t) => { const b = list.find((x) => x.type === t); if (!b) throw new Error(t + ' が無い'); return b; };
+        const raw = (b) => u8.subarray(b.start, b.end);
+        const top = boxes(0, u8.length);
+        const moov = one(top, 'moov'), mv = kids(moov);
+        const mvhd = one(mv, 'mvhd');
+        const traks = mv.filter((x) => x.type === 'trak');
+        if (traks.length !== 1) throw new Error('トラックが 1 本でない');
+        const tk = kids(traks[0]);
+        const tkhd = one(tk, 'tkhd'), mdia = one(tk, 'mdia'), md = kids(mdia);
+        const mdhd = one(md, 'mdhd'), minf = one(md, 'minf'), mi = kids(minf), stbl = one(mi, 'stbl');
+        const stsd = one(kids(stbl), 'stsd');
+        const v1 = (b) => u8[b.body] === 1;
+        const mvTs = dv.getUint32(mvhd.body + (v1(mvhd) ? 20 : 12));
+        const mdTs = dv.getUint32(mdhd.body + (v1(mdhd) ? 20 : 12));
+        const trackId = dv.getUint32(tkhd.body + (v1(tkhd) ? 20 : 12));
+        if (!mvTs || !mdTs) throw new Error('timescale が 0');
+        // 断片の既定値（mvex/trex）
+        let defDur = 0, defSize = 0, defFlags = 0;
+        const mvex = mv.find((x) => x.type === 'mvex');
+        const trex = mvex && kids(mvex).find((x) => x.type === 'trex' && dv.getUint32(x.body + 4) === trackId);
+        if (trex) { defDur = dv.getUint32(trex.body + 12); defSize = dv.getUint32(trex.body + 16); defFlags = dv.getUint32(trex.body + 20); }
+        // 各断片（moof）から、コマの位置・大きさ・時刻・キーフレームかを集める
+        const off = [], size = [], dts = [], cto = [], sync = [];
+        let t = 0, lastDur = 0;
+        for (const moof of top.filter((x) => x.type === 'moof')) {
+            for (const traf of kids(moof).filter((x) => x.type === 'traf')) {
+                const tb = kids(traf), tfhd = one(tb, 'tfhd');
+                if (dv.getUint32(tfhd.body + 4) !== trackId) continue;
+                const ff = dv.getUint32(tfhd.body) & 0xffffff;
+                let p = tfhd.body + 8, base = moof.start;           // 既定の基準はこの moof の先頭
+                if (ff & 0x1) { base = Number(dv.getBigUint64(p)); p += 8; }
+                if (ff & 0x2) p += 4;
+                let dDur = defDur, dSize = defSize, dFlags = defFlags;
+                if (ff & 0x8) { dDur = dv.getUint32(p); p += 4; }
+                if (ff & 0x10) { dSize = dv.getUint32(p); p += 4; }
+                if (ff & 0x20) { dFlags = dv.getUint32(p); p += 4; }
+                const tfdt = tb.find((x) => x.type === 'tfdt');
+                if (tfdt) t = v1(tfdt) ? Number(dv.getBigUint64(tfdt.body + 4)) : dv.getUint32(tfdt.body + 4);
+                let pos = base;
+                for (const trun of tb.filter((x) => x.type === 'trun')) {
+                    const tf = dv.getUint32(trun.body) & 0xffffff, n = dv.getUint32(trun.body + 4), sgn = u8[trun.body] !== 0;
+                    let q = trun.body + 8, first = null;
+                    if (tf & 0x1) { pos = base + dv.getInt32(q); q += 4; }
+                    if (tf & 0x4) { first = dv.getUint32(q); q += 4; }
+                    for (let i = 0; i < n; i++) {
+                        let d = dDur, s = dSize, fl = (i === 0 && first !== null) ? first : dFlags, c = 0;
+                        if (tf & 0x100) { d = dv.getUint32(q); q += 4; }
+                        if (tf & 0x200) { s = dv.getUint32(q); q += 4; }
+                        if (tf & 0x400) { fl = dv.getUint32(q); q += 4; }
+                        if (tf & 0x800) { c = sgn ? dv.getInt32(q) : dv.getUint32(q); q += 4; }
+                        if (pos + s > u8.length) throw new Error('コマのデータがファイルの外');
+                        off.push(pos); size.push(s); dts.push(t); cto.push(c); sync.push(!(fl & 0x10000));
+                        pos += s; t += d; lastDur = d;
+                    }
+                }
+            }
+        }
+        const n = off.length;
+        if (!n) throw new Error('コマが無い');
+        // コマの長さ（次のコマとの時刻の差。最後のコマは元の長さ）
+        const dur = new Array(n);
+        for (let i = 0; i < n - 1; i++) { dur[i] = dts[i + 1] - dts[i]; if (dur[i] <= 0) throw new Error('コマの時刻が順でない'); }
+        dur[n - 1] = lastDur || (n > 1 ? dur[n - 2] : 1);
+        const total = dts[n - 1] - dts[0] + dur[n - 1];            // 全体の長さ（mdTs 単位）
+        const totalMv = Math.round(total * mvTs / mdTs);
+        // ---- 書き出し用の小道具 ----
+        const cat = (arrs) => { let L = 0; for (const a of arrs) L += a.length; const o = new Uint8Array(L); let k = 0; for (const a of arrs) { o.set(a, k); k += a.length; } return o; };
+        const box = (type, ...parts) => {
+            const body = cat(parts), o = new Uint8Array(8 + body.length), w = new DataView(o.buffer);
+            w.setUint32(0, o.length); for (let i = 0; i < 4; i++) o[4 + i] = type.charCodeAt(i);
+            o.set(body, 8); return o;
+        };
+        const u32s = (arr) => { const o = new Uint8Array(arr.length * 4), w = new DataView(o.buffer); arr.forEach((x, i) => w.setUint32(i * 4, x >>> 0)); return o; };
+        const full = (type, ver, words) => box(type, u32s([(ver << 24) >>> 0]), words instanceof Uint8Array ? words : u32s(words));
+        const patched = (b, fn) => { const c = raw(b).slice(), w = new DataView(c.buffer); fn(w, b.body - b.start, c[b.body - b.start] === 1); return c; };
+        const setDur = (w, at, isV1, v) => { if (isV1) w.setBigUint64(at, BigInt(v)); else { if (v > 0xffffffff) throw new Error('長さが大きすぎる'); w.setUint32(at, v); } };
+        // 長さを入れた mvhd・tkhd・mdhd（元の箱を写して長さだけ書き換える）
+        const mvhd2 = patched(mvhd, (w, h, a) => setDur(w, h + (a ? 24 : 16), a, totalMv));
+        const tkhd2 = patched(tkhd, (w, h, a) => setDur(w, h + (a ? 28 : 20), a, totalMv));
+        const mdhd2 = patched(mdhd, (w, h, a) => setDur(w, h + (a ? 24 : 16), a, total));
+        // コマの目次（stbl）
+        const runs = (vals) => { const r = []; for (const v of vals) { if (r.length && r[r.length - 1][1] === v) r[r.length - 1][0]++; else r.push([1, v]); } return r; };
+        const sttsR = runs(dur);
+        const stts = full('stts', 0, [sttsR.length, ...sttsR.flat()]);
+        const syncIdx = []; sync.forEach((s, i) => { if (s) syncIdx.push(i + 1); });
+        const stss = syncIdx.length < n ? full('stss', 0, [syncIdx.length, ...syncIdx]) : null;
+        const cttsR = cto.some((c) => c !== 0) ? runs(cto) : null;
+        const ctts = cttsR ? full('ctts', 1, [cttsR.length, ...cttsR.flat()]) : null;
+        const stsc = full('stsc', 0, [1, 1, 1, 1]);                // 1 コマ = 1 チャンク
+        const stsz = full('stsz', 0, [0, n, ...size]);
+        const dataLen = size.reduce((a, b) => a + b, 0);
+        const big = u8.length + 1e6 > 0xffffffff;                  // 4GB を超えるなら 64bit の位置（co64）
+        const mdatHdr = (() => {
+            if (dataLen + 8 <= 0xffffffff) { const o = new Uint8Array(8), w = new DataView(o.buffer); w.setUint32(0, dataLen + 8); o.set([109, 100, 97, 116], 4); return o; }
+            const o = new Uint8Array(16), w = new DataView(o.buffer); w.setUint32(0, 1); o.set([109, 100, 97, 116], 4); w.setBigUint64(8, BigInt(dataLen + 16)); return o;
+        })();
+        const ftyp = box('ftyp', new Uint8Array([105, 115, 111, 109, 0, 0, 2, 0, 105, 115, 111, 109, 105, 115, 111, 50, 97, 118, 99, 49, 109, 112, 52, 49]));   // isom 512 isom iso2 avc1 mp41
+        const buildMoov = (dataStart) => {
+            const pos = []; let k = dataStart; for (const s of size) { pos.push(k); k += s; }
+            let stco;
+            if (big) { const o = new Uint8Array(8 + n * 8), w = new DataView(o.buffer); w.setUint32(4, n); pos.forEach((x, i) => w.setBigUint64(8 + i * 8, BigInt(x))); stco = box('co64', o); }
+            else stco = full('stco', 0, [n, ...pos]);
+            const stbl2 = box('stbl', raw(stsd), stts, ...(stss ? [stss] : []), ...(ctts ? [ctts] : []), stsc, stsz, stco);
+            const minf2 = box('minf', ...mi.map((x) => (x === stbl ? stbl2 : raw(x))));
+            const mdia2 = box('mdia', ...md.map((x) => (x === mdhd ? mdhd2 : x === minf ? minf2 : raw(x))));
+            const trak2 = box('trak', ...tk.filter((x) => x.type !== 'edts').map((x) => (x === tkhd ? tkhd2 : x === mdia ? mdia2 : raw(x))));
+            return box('moov', ...mv.filter((x) => x.type !== 'mvex').map((x) => (x === mvhd ? mvhd2 : x === traks[0] ? trak2 : raw(x))));
+        };
+        const L = buildMoov(0).length;                              // 位置の値が変わっても moov の大きさは同じ
+        const moov2 = buildMoov(ftyp.length + L + mdatHdr.length);
+        // コマのデータ：元のファイルの中で続いている所はまとめて 1 つの部品にする（写さずに部分を指す）
+        const parts = [ftyp, moov2, mdatHdr];
+        let a = off[0], e = off[0] + size[0];
+        for (let i = 1; i < n; i++) {
+            if (off[i] === e) e += size[i]; else { parts.push(u8.subarray(a, e)); a = off[i]; e = off[i] + size[i]; }
+        }
+        parts.push(u8.subarray(a, e));
+        return { parts, duration_s: total / mdTs, samples: n };
+    }
+    // ==/MP4FIX==
+
     // ================= 記録中は画面を消さない（Screen Wake Lock） =================
     let wakeLock = null;
     async function wakeOn() {
@@ -2518,6 +2667,8 @@ const EMGAN = (function () {
     let dataDir = null;          // 使える（許可済みの）保存先フォルダ
     let dataDirPending = null;   // 前回選んだが、まだ許可されていないフォルダ
     let saving = false;
+    let lastSaved = null;        // 直前の記録を保存先フォルダに書いたときの { root, dir, subj, base, names }（「この記録を削除」用）
+    let lastWriteDir = null;     // writeOut が書いたフォルダ（ダウンロードに回ったときは null）
     function kvOpen() {
         return new Promise((res, rej) => {
             const r = indexedDB.open('wristRehab', 1);
@@ -2591,10 +2742,12 @@ const EMGAN = (function () {
     // ファイルを保存先フォルダ（被験者IDのフォルダ）に書く。フォルダが無い・書けないときはダウンロードで保存する。
     // 戻り値は保存先の表示用の文字
     async function writeOut(files, subj) {
+        lastWriteDir = null;
         if (dataDir) {
             try {
                 const dir = subj ? await dataDir.getDirectoryHandle(dirNameOf(subj), { create: true }) : dataDir;
                 for (const f of files) await writeFile(dir, f.name, f.parts, f.type);
+                lastWriteDir = dir;
                 return dataDir.name + (subj ? '/' + dirNameOf(subj) : '');
             } catch (e) { elog(`フォルダに保存できない（${e.message}）→ ダウンロードで保存する`, 'error'); }
         }
@@ -2855,10 +3008,26 @@ const EMGAN = (function () {
     })();
     // CSV（表計算ソフト用）：保存先フォルダでは表示中の被験者の経過を、その被験者のフォルダに書く。
     // フォルダが使えないブラウザでは、ブラウザの中の全員分をダウンロード
+    // 経過の欄のボタン（CSV など）の結果を、ボタンの横に数秒出す（ログは画面の下にあって見えないことがあるため）
+    let histMsgTimer = 0;
+    function histNote(text, err) {
+        const m = $('histMsg');
+        m.textContent = text; m.classList.toggle('err', !!err);
+        clearTimeout(histMsgTimer);
+        histMsgTimer = setTimeout(() => { m.textContent = ''; }, 6000);
+    }
     async function histCsv() {
+        const b = $('histCsv');
+        if (b.disabled) return;
+        b.disabled = true; histNote('保存中…');
+        try { await histCsvWrite(); }
+        catch (e) { histNote('保存できませんでした', true); elog('CSV の保存エラー: ' + e.message, 'error'); }
+        finally { b.disabled = false; }
+    }
+    async function histCsvWrite() {
         const q = (v) => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
         const list = FS_OK ? trendAll : histLoad().map(normEntry);
-        if (!list.length) { elog('書き出す経過がない', 'error'); return; }
+        if (!list.length) { histNote('保存する経過がありません', true); elog('書き出す経過がない', 'error'); return; }
         const head = ['subject', 'start', 'mode', 'condition'];
         const sideCols = ['column', 'name', 'move_ratio', 'hold_ratio', 'move_uV', 'hold_uV', 'base_uV'];
         for (const d of ['dorsal', 'palmar']) {
@@ -2882,6 +3051,7 @@ const EMGAN = (function () {
         const name = `emg_trend_${subj ? dirNameOf(subj) + '_' : ''}${stamp(new Date())}.csv`;
         const where = await writeOut([{ name, parts: ['﻿' + lines.join('\n') + '\n'], type: 'text/csv' }], subj);   // BOM 付き＝Excel で文字化けしない
         elog(`経過の CSV を保存（${where}）：${name}`, 'success');
+        histNote(`✓ 保存しました（${where === 'ダウンロード' ? 'ダウンロード' : where + '/' + name}）`);
     }
     // 書き出し（JSON）・読み込み：フォルダが使えないブラウザだけ（ブラウザの中の経過を他の端末へ移す）
     function histExport() {
@@ -2966,7 +3136,14 @@ const EMGAN = (function () {
         let videoMeta = null;
         if (camUsed && camChunks.length > 0) {
             const ext = camMimeUsed.startsWith('video/mp4') ? 'mp4' : 'webm';
-            put(`${base}_video.${ext}`, camChunks, camMimeUsed.split(';')[0]);
+            let vparts = camChunks, remux = null;
+            if (ext === 'mp4') {        // 通常の MP4 に組み替える（プレイヤーで長さが正しく出て、シークできるように）
+                try {
+                    const r = mp4Defrag(new Uint8Array(await new Blob(camChunks).arrayBuffer()));
+                    vparts = r.parts; remux = { layout: 'moov+mdat（通常の MP4。録画時の fragmented MP4 から組み替え、再圧縮なし）', duration_s: +r.duration_s.toFixed(3), frames: r.samples };
+                } catch (e) { elog(`動画を通常の MP4 に組み替えられない（録画のままの形で保存。プレイヤーによっては長さの表示がおかしい）: ${e.message}`, 'error'); }
+            }
+            put(`${base}_video.${ext}`, vparts, camMimeUsed.split(';')[0]);
             const head = 'frame,callback_ms,capture_ms,display_ms,media_time_s,width,height\n';
             const lines = camFrames.map((f) => [f.frame, f.cb.toFixed(2), f.cap === null ? '' : f.cap.toFixed(2), f.disp.toFixed(2),
                                                  f.media.toFixed(4), f.w, f.h].join(','));
@@ -2975,7 +3152,7 @@ const EMGAN = (function () {
                 file: `${base}_video.${ext}`, frames_file: `${base}_video_frames.csv`, mime: camMimeUsed, label: camLabel,
                 settings: camSettings, bits_per_second: CAM_BITRATE,
                 recorder_start_call_ms: camStartCallMs, recorder_start_ms: camStartMs, recorder_stop_ms: camStopMs,
-                frames_logged: camFrames.length, offset_ms: camOffsetMs(),
+                frames_logged: camFrames.length, offset_ms: camOffsetMs(), remux,
                 offset_basis: camFrames.some((f) => f.cap !== null) ? 'capture_time' : 'display_time',
                 note: 'offset_ms ＝ 記録開始後に最初に画面へ届いたコマの撮影時刻（記録開始からの ms）。共通の時刻 ≒ 動画の中の時刻 + offset_ms。' +
                       '1〜数コマ（数十〜100ms）の誤差の見込み（要実機確認）。frames ファイルはプレビューに届いたコマの時刻で、' +
@@ -3043,10 +3220,35 @@ const EMGAN = (function () {
             } : null,
         };
         put(`${base}_meta.json`, [JSON.stringify(meta, null, 2)], 'application/json');   // meta.json は最後に書く（経過はこれを読む）
+        const root = dataDir;
         const where = await writeOut(out, recSubject);
         unsaved = false;
+        lastSaved = lastWriteDir ? { root, dir: lastWriteDir, subj: recSubject, base, names: out.map((f) => f.name) } : null;
         elog(`保存（${where}）：${out.map((f) => f.name).join('、')}`, 'success');
         if (dataDir && recSubject) { fillSubjects(); refreshTrend(); }   // 保存したファイルが経過になる
+    }
+    // 直前の記録（停止時に自動で保存したファイル）を保存先フォルダから消す。
+    // 電極が外れた回・試しに録った回を経過に残さないため。消せるのは次の記録を始めるまで
+    async function deleteLast() {
+        const ls = lastSaved;
+        if (!ls || recording || saving) return;
+        if (!confirm(`この記録（${ls.base}）のファイル ${ls.names.length} 個を、保存先フォルダから削除します。元に戻せません。よろしいですか？`)) return;
+        saving = true; refreshButtons();
+        let n = 0;
+        try {
+            for (const name of [...ls.names].reverse()) {      // meta.json（経過が読むファイル）から先に消す
+                try { await ls.dir.removeEntry(name); n++; }
+                catch (e) { if (e.name === 'NotFoundError') n++; else elog(`削除できない：${name}（${e.message}）`, 'error'); }
+            }
+            if (n === ls.names.length) {
+                lastSaved = null;
+                $('repCard').classList.add('hidden');
+                elog(`削除：${ls.base}（${n} ファイル）`, 'success');
+                // 被験者のフォルダが空になったら消す（ID の打ち間違いのフォルダを候補に残さない。中身があれば消えない）
+                if (ls.subj && ls.dir !== ls.root) { try { await ls.root.removeEntry(ls.dir.name); } catch (_) { /* 他のファイルがある */ } }
+            }
+        } finally { saving = false; refreshButtons(); }
+        fillSubjects(); refreshTrend();
     }
 
     // ================= 初期化 =================
@@ -3074,6 +3276,7 @@ const EMGAN = (function () {
     $('emgStart').onclick = () => startRec().catch((e) => elog('開始エラー: ' + e.message, 'error'));
     $('emgStop').onclick = () => stopRec().catch((e) => elog('停止エラー: ' + e.message, 'error'));
     $('emgSave').onclick = save;
+    $('emgDelete').onclick = () => deleteLast().catch((e) => elog('削除エラー: ' + e.message, 'error'));
     // 記録中・未保存のままページを閉じようとしたら確認する
     window.addEventListener('beforeunload', (e) => { if (recording || unsaved) { e.preventDefault(); e.returnValue = ''; } });
     // ページの処理が止まった時間を測る（50ms ごとのタイマーがどれだけ遅れたか）
