@@ -18,9 +18,15 @@
          ※ a1abs/a2abs は中心オフセット基準の絶対角度（掌屈=負, 背屈=正）。
             現行アプリ wrist_rehab.html の7バイト仕様に先頭モードバイトを足したもの。
 
-       筋電測定（オプション、2026-12-16 追加・同日 UI 改修）：
-         PC 版 Chrome/Edge のときだけ、見出し「動作制御」の切替の横に、見出し「計測」を付けて「筋電測定」ボタンを出す（動作モードの一つと
-         誤解されないよう見出しを分ける。スマホ・タブレットでは出さない＝従来どおり）。
+       筋電測定（オプション、2026-12-16 追加・同日 UI 改修。12-16 夜：PC と Android タブレットの両対応・動画・レポートを追加）：
+         Web Serial のあるブラウザ（PC 版 Chrome/Edge、Android の Chrome 138 以降）のときだけ、見出し「動作制御」の切替の横に、
+         見出し「計測」を付けて「筋電測定」ボタンを出す（動作モードの一つと誤解されないよう見出しを分ける。iPhone・iPad では出さない）。
+         画面は幅 900px 以上で2列（左：現在の動作・BITalino・カメラ・記録、右：波形・結果・経過）、それより狭いと1列。
+         カメラ（任意）：ON にしておくと記録と同時に動画を撮る（MediaRecorder、音声なし）。コマごとの撮影時刻を記録と同じ時計で残す。
+         結果：記録停止後にページ内で解析し（==ANALYSIS== 部分。emgsync_analyze.py と同じ計算）、向きごとに伸張側・短縮側の筋の
+         「移動中」「保持」の筋電 RMS の安静時との比を出す。保存先フォルダ（File System Access API で一度選ぶ）があれば、停止時に
+         自動で 保存先/被験者ID/ に保存し、経過はそのフォルダの meta.json から作る（外部には送らない）。フォルダが使えないブラウザでは
+         ダウンロードで保存し、経過はこの端末のブラウザ（localStorage）に残す（書き出し・読み込みで別の端末へ移せる）。
          筋電測定の画面は「デバイスに送ってある設定のまま筋電を測る画面」で、ここからは設定を送らない（停止ボタンは常に表示）。
          BITalino（BT 版、Web Serial、1000Hz）と、デバイスの送り返し（BLE Notify、NOTIFY_UUID）を同時に受け、
          共通の PC の時計で bitalino / device / rtc の CSV と meta.json を保存する（eval/EmgSyncTest/emgsync_analyze.py で解析）。
@@ -138,7 +144,8 @@
         .emg-toggle input#modeEmg:checked + label .rec-badge { color: #fff; }
         .emg-toggle .rec-badge.hidden { display: none; }
 
-        .hidden { display: none; }
+        /* 隠す指定は、id で display を決めている要素（#sendBtn・#camPreview 等）より常に優先させる */
+        .hidden { display: none !important; }
 
         /* ボタン */
         button {
@@ -193,6 +200,68 @@
         #emgSection .ok { color: #15803d; font-weight: bold; }
         #emgSection .ng { color: #b91c1c; font-weight: bold; }
         #emgWave { width: 100%; height: 200px; border: 1px solid #ddd; border-radius: 6px; background: #fff; margin-top: 6px; }
+        #emgSection select { width: auto; padding: 4px 6px; font-size: 13px; }
+        #emgSection input[type="text"].wide { width: 10em; }
+        /* チャンネル（A1〜A6）：選ぶ・筋の役割（屈筋／伸筋）・筋の名前 */
+        .emg-chs { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 4px 14px; margin-top: 8px; }
+        .emg-ch { display: flex; align-items: center; gap: 6px; }
+        .emg-ch label { margin: 0 !important; min-width: 3.2em; }
+        /* カメラのプレビュー */
+        #camPreview { display: block; width: 100%; max-height: 300px; background: #000; border-radius: 6px; margin-top: 8px; object-fit: contain; }
+        /* 結果（レポート） */
+        .rep-status { font-size: 0.9em; color: #666; }
+        .rep-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }   /* 1 行＝1 つの向き（伸張側｜短縮側） */
+        @media (max-width: 520px) { .rep-grid { grid-template-columns: 1fr; } }
+        .rep-tile { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; }
+        .rep-tile h4 { margin: 0 0 8px; font-size: 0.95em; color: #444; }
+        .rep-nums { display: flex; gap: 22px; align-items: flex-end; flex-wrap: wrap; }
+        .rep-num b { display: block; font-size: 1.9em; line-height: 1.1; color: #1f2933; font-variant-numeric: tabular-nums; }
+        .rep-num span { font-size: 0.8em; color: #666; }
+        .rep-sub { font-size: 0.8em; color: #666; margin-top: 8px; line-height: 1.5; }
+        .rep-tag { display: inline-block; font-size: 0.75em; color: #666; border: 1px solid #ccc; border-radius: 4px; padding: 0 5px; margin-left: 6px; font-weight: normal; }
+        .table-wrap { overflow-x: auto; margin-top: 8px; }
+        .rep-table { border-collapse: collapse; font-size: 0.8em; width: 100%; font-variant-numeric: tabular-nums; }
+        .rep-table th, .rep-table td { border-bottom: 1px solid #eee; padding: 4px 6px; text-align: right; white-space: nowrap; }
+        .rep-table th { color: #666; font-weight: bold; background: #fafafa; }
+        .rep-table th:first-child, .rep-table td:first-child { text-align: left; }
+        #emgSection details summary { cursor: pointer; font-size: 0.85em; color: #666; margin-top: 10px; }
+        #emgSection .row-del { padding: 0 6px; border: none; color: #999; background: none; font-size: 14px; }
+        /* 経過のグラフ */
+        .trend-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.82em; color: #444; margin: 4px 0; }
+        .trend-legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 5px; }
+        .trend-legend i.dot { width: 8px; height: 8px; border: 2px solid #666; border-radius: 50%; background: #fff; }
+        .trend-wrap { position: relative; }
+        #trendCanvas { width: 100%; height: 560px; display: block; touch-action: pan-y; }
+        .viz-tip { position: absolute; pointer-events: none; background: #fff; border: 1px solid #d0d5db; border-radius: 6px;
+                   padding: 6px 9px; font-size: 12px; color: #444; box-shadow: 0 2px 8px rgba(0,0,0,0.12); white-space: nowrap; z-index: 20; }
+        .viz-tip b { color: #1f2933; font-variant-numeric: tabular-nums; }
+        .viz-tip .k { display: inline-block; width: 12px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 4px; }
+
+        /* ===== 画面の大きさに合わせた配置（PC・タブレット共通の1ページ） =====
+           幅 900px 以上（PC・タブレット横向き）：入力カードを2列、筋電測定の画面は左に操作・右に波形と結果の2列。
+           それより狭い（タブレット縦向き・スマホ）：1列 */
+        @media (min-width: 900px) {
+            body { max-width: 960px; }
+            body.emg-view { max-width: 1400px; }
+            #simplePanel:not(.hidden), #assistPanel:not(.hidden) { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
+            #simplePanel .card.offset { grid-column: 1 / -1; }
+            #sendBtn, #stopBtn { display: block; max-width: 600px; margin-left: auto; margin-right: auto; }
+            .emg-cols { display: grid; grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); gap: 0 20px; align-items: start; }
+        }
+        /* 指で操作する端末（タブレット）：押す所を大きく */
+        @media (pointer: coarse) {
+            .mode-toggle label, .emg-toggle label { padding: 15px 8px; }
+            #emgSection button { min-height: 44px; padding: 10px 16px; font-size: 16px; }
+            #emgSection input[type="checkbox"] { width: 22px; height: 22px; }
+            #emgSection select, #emgSection input[type="text"] { font-size: 16px; padding: 8px; }
+            #emgSection .row-del { min-height: 36px; padding: 0 10px; }
+        }
+        /* 狭い画面：モード切替を折り返す */
+        @media (max-width: 520px) {
+            body { padding: 12px; }
+            .mode-bar { flex-wrap: wrap; gap: 12px; }
+            .mode-group, .emg-group { flex: 1 1 100%; }
+        }
     </style>
 </head>
 <body>
@@ -363,6 +432,9 @@
          「デバイスに送ってある設定のまま筋電を測る画面」。ここからは設定を送らない
          ============================================================= -->
     <div id="emgSection" class="hidden">
+      <div class="emg-cols">
+        <!-- 左の列：操作 -->
+        <div class="emg-col">
 
         <!-- ① 現在の動作（デバイスからの送り返しで表示） -->
         <div class="card emg">
@@ -375,7 +447,7 @@
             </div>
         </div>
 
-        <!-- ② BITalino の接続とチャンネル -->
+        <!-- ② BITalino の接続とチャンネル（チャンネルごとに、使うか・屈筋／伸筋・筋の名前） -->
         <div class="card emg">
             <h3>BITalino</h3>
             <div class="emg-row">
@@ -383,21 +455,85 @@
                 <button id="emgBtDisconnect" disabled>切断</button>
                 <span>状態：<b id="emgBtConn">未接続</b></span>
             </div>
-            <div class="emg-row" id="emgChRow"></div>
+            <div class="emg-chs" id="emgChRow"></div>
         </div>
 
-        <!-- ③ 記録 -->
+        <!-- ③ カメラ（動画の同時記録。カメラを ON にしておくと、記録開始で動画も撮る） -->
+        <div class="card emg">
+            <h3>カメラ</h3>
+            <div class="emg-row">
+                <select id="camSelect"></select>
+                <button id="camToggle">ON</button>
+                <span id="camState"></span>
+            </div>
+            <video id="camPreview" class="hidden" muted playsinline autoplay></video>
+        </div>
+
+        <!-- ④ 記録 -->
         <div class="card emg">
             <h3>記録</h3>
+            <div class="emg-row hidden" id="dirRow">
+                <span>保存先 <b id="dirName">—</b></span>
+                <button id="dirPick">フォルダを選ぶ</button>
+                <button id="dirAllow" class="hidden">許可</button>
+            </div>
+            <div class="emg-row">
+                <label>被験者ID <input type="text" id="emgSubject" class="wide" list="emgSubjectList" autocomplete="off"></label>
+                <datalist id="emgSubjectList"></datalist>
+            </div>
             <div class="emg-row">
                 <button id="emgStart" class="primary" disabled>● 記録開始</button>
                 <button id="emgStop" disabled>■ 記録停止</button>
                 <button id="emgSave" disabled>保存</button>
                 <span>経過 <b id="emgElapsed">0</b> 秒</span>
             </div>
+        </div>
+
+        </div>
+        <!-- 右の列：波形・結果・経過 -->
+        <div class="emg-col">
+
+        <!-- ⑤ 波形（直近 10 秒） -->
+        <div class="card emg">
+            <h3>波形</h3>
             <canvas id="emgWave"></canvas>
         </div>
 
+        <!-- ⑥ 結果（記録停止後に自動で解析して表示） -->
+        <div class="card emg hidden" id="repCard">
+            <h3>結果 <span id="repWhen" class="rep-tag"></span></h3>
+            <div id="repBody"></div>
+        </div>
+
+        <!-- ⑦ 経過（被験者ごと。保存先フォルダの記録〔meta.json〕から作る。フォルダが使えないブラウザでは、ブラウザの中に残す） -->
+        <div class="card emg" id="trendCard">
+            <h3>経過 <span id="trendWho" class="rep-tag"></span></h3>
+            <div id="trendEmpty" class="rep-status">—</div>
+            <div id="trendBody" class="hidden">
+                <div class="trend-legend">
+                    <span><i style="border-color:#257de0"></i>移動中</span>
+                    <span><i style="border-color:#f47230"></i>保持</span>
+                    <span><i class="dot"></i>条件が最新回と違う</span>
+                </div>
+                <div class="trend-wrap">
+                    <canvas id="trendCanvas" tabindex="0" aria-label="被験者ごとの経過のグラフ（安静時との比）"></canvas>
+                    <div id="trendTip" class="viz-tip hidden"></div>
+                </div>
+                <details>
+                    <summary>一覧</summary>
+                    <div class="table-wrap"><table class="rep-table" id="trendTable"></table></div>
+                </details>
+            </div>
+            <div class="emg-row" style="margin-top:10px">
+                <button id="histCsv">CSV</button>
+                <button id="histExport" class="hidden">書き出し</button>
+                <button id="histImport" class="hidden">読み込み</button>
+                <input type="file" id="histFile" accept=".json,application/json" class="hidden">
+            </div>
+        </div>
+
+        </div>
+      </div>
     </div><!-- /emgSection -->
 
     <button id="sendBtn" onclick="sendMotionData()" disabled>設定を送信して開始 ▶</button>
@@ -928,6 +1064,449 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
     }
     // ==DEVCORE-END==
 
+// ==ANALYSIS-BEGIN==（記録停止後の解析とレポート。eval/EmgSyncTest/emgsync_analyze.py と同じ手順・同じ定数。
+//   DOM に触れない＝node で取り出して、解析スクリプトの結果と照合できる）
+const EMGAN = (function () {
+    'use strict';
+    // ---- 定数（emgsync_analyze.py と一致させること） ----
+    const C = {
+        BLOCK_MS: 5000,          // 「最小の遅れ」を拾う区切り [ms]
+        RTC_WINDOW_MS: 60000,    // R4→RTC の変換で直線を当てる前後の幅 [ms]
+        BAND_LO_HZ: 20, BAND_HI_HZ: 450, TAPER_HZ: 2, NOTCH_HALF_HZ: 1,   // 筋電のフィルタ
+        EMG_GAIN: 1009, EMG_VCC: 3.3,
+        SEG_GAP_S: 0.5,          // デバイスのデータがこれ以上途切れたら区間を分ける [s]
+        // ---- レポート（筋緊張の指標）。docs/筋電同時記録_設計検討.md §3.12 ----
+        HOLD_S: 1.0,             // 単純反復の端点・中心の保持時間 [s]（ファームの HOLD_MS）
+        SETTLE_S: 0.2,           // 移動の終わりから保持の集計を始めるまでの間 [s]
+        MIN_WIN_S: 0.2,          // 集計に使う窓の最短 [s]
+        MIN_VALID_FRAC: 0.8,     // 窓の中で有効な筋電サンプルの割合の下限
+        MIN_HOLD_FRAC: 0.5,      // 区間が「移動時間＋保持時間×この割合」以上あれば完了した区間とみなす
+        ASSIST_WAIT_SKIP_S: 0.5, // アシストの待機（安静の基準）は、始めのこの時間を除く [s]
+    };
+    const PHASE_NAMES = {
+        0: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路', 4: '更新待ち', 5: '初期位置へ' },
+        1: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路' },
+        2: { 0: '待機', 1: '随意', 2: '伸張', 3: '保持', 4: '復帰' },
+    };
+    // 伸張の向き → 伸ばされる側の筋（掌屈で伸筋、背屈で屈筋が伸ばされる）と、短くなる側の筋
+    const STRETCHED_ROLE = { palmar: 'ext', dorsal: 'flex' };    // 伸張の向き → 伸ばされる側の筋（伸張側）
+    const SHORTENED_ROLE = { palmar: 'flex', dorsal: 'ext' };    // 伸張の向き → 短くなる側の筋（短縮側）
+
+    // ---------------- 数値の道具 ----------------
+    // 1 次の最小二乗（numpy.polyfit(x, y, 1) と同じ）。戻り値 [傾き, 切片]
+    function polyfit1(x, y) {
+        const n = x.length;
+        let mx = 0, my = 0;
+        for (let i = 0; i < n; i++) { mx += x[i]; my += y[i]; }
+        mx /= n; my /= n;
+        let sxy = 0, sxx = 0;
+        for (let i = 0; i < n; i++) { const dx = x[i] - mx; sxy += dx * (y[i] - my); sxx += dx * dx; }
+        const a = sxx > 0 ? sxy / sxx : 0;
+        return [a, my - a * mx];
+    }
+    // 単調増加の xs に対する線形補間（numpy.interp と同じく、範囲外は端の値）
+    function interp(t, xs, ys) {
+        const n = xs.length;
+        if (t <= xs[0]) return ys[0];
+        if (t >= xs[n - 1]) return ys[n - 1];
+        let lo = 0, hi = n - 1;
+        while (hi - lo > 1) { const m = (lo + hi) >> 1; if (xs[m] <= t) lo = m; else hi = m; }
+        const d = xs[hi] - xs[lo];
+        return d > 0 ? ys[lo] + (ys[hi] - ys[lo]) * (t - xs[lo]) / d : ys[lo];
+    }
+    // 並べ替え済み配列の分位点（numpy.percentile の既定＝線形補間と同じ）
+    function quantileSorted(s, q) {
+        if (!s.length) return null;
+        const p = q * (s.length - 1), i = Math.floor(p), f = p - i;
+        return i + 1 < s.length ? s[i] + (s[i + 1] - s[i]) * f : s[i];
+    }
+    // 中央値・25%点・75%点（null は除く）
+    function summary(arr) {
+        const s = arr.filter((v) => v !== null && Number.isFinite(v)).sort((a, b) => a - b);
+        if (!s.length) return null;
+        return { median: quantileSorted(s, 0.5), p25: quantileSorted(s, 0.25), p75: quantileSorted(s, 0.75), n: s.length };
+    }
+    // millis()（32bit）の巻き戻りをつなぐ
+    function unwrapU32(a) {
+        const out = Float64Array.from(a);
+        let add = 0;
+        for (let i = 1; i < out.length; i++) {
+            if (a[i] - a[i - 1] < -2147483648) add += 4294967296;
+            out[i] = a[i] + add;
+        }
+        return out;
+    }
+
+    // ---------------- 時間合わせ（emgsync_analyze.py の lower_line・r4_to_rtc_func と同じ） ----------------
+    // 「届いた時刻 − 機器の時刻」の下側に直線を引く。共通時刻 = x + 傾き × x + 切片
+    function lowerLine(x, d) {
+        let xmin = Infinity;
+        for (let i = 0; i < x.length; i++) if (x[i] < xmin) xmin = x[i];
+        const best = new Map();
+        for (let i = 0; i < x.length; i++) {
+            const b = Math.floor((x[i] - xmin) / C.BLOCK_MS);
+            const cur = best.get(b);
+            if (cur === undefined || d[i] < d[cur]) best.set(b, i);
+        }
+        const bx = [], bd = [];
+        for (const i of best.values()) { bx.push(x[i]); bd.push(d[i]); }
+        const slope = bx.length >= 2 ? polyfit1(bx, bd)[0] : 0;
+        let icpt = Infinity;
+        for (let k = 0; k < bx.length; k++) icpt = Math.min(icpt, bd[k] - slope * bx[k]);
+        const resid = bx.map((v, k) => bd[k] - (slope * v + icpt)).sort((a, b) => a - b);
+        return { slope, icpt, blocks: bx.length, gap: { median: quantileSorted(resid, 0.5), p95: quantileSorted(resid, 0.95), max: resid[resid.length - 1] } };
+    }
+    // R4 の millis → RTC の時刻 [ms] の変換関数（各組の前後 RTC_WINDOW_MS で直線を当てて滑らかにし、間は線形補間）
+    function r4ToRtcFunc(m, r) {
+        const n = m.length, y = m.map((v, i) => r[i] - v), sm = new Float64Array(n);
+        const sel = (cond) => { const xs = [], ys = []; for (let j = 0; j < n; j++) if (cond(j)) { xs.push(m[j]); ys.push(y[j]); } return [xs, ys]; };
+        for (let i = 0; i < n; i++) {
+            const [xs, ys] = sel((j) => Math.abs(m[j] - m[i]) <= C.RTC_WINDOW_MS);
+            if (xs.length >= 3) { const [a, b] = polyfit1(xs, ys); sm[i] = a * m[i] + b; } else sm[i] = y[i];
+        }
+        const [x0, y0] = sel((j) => m[j] <= m[0] + C.RTC_WINDOW_MS);
+        const [x1, y1] = sel((j) => m[j] >= m[n - 1] - C.RTC_WINDOW_MS);
+        const q0 = x0.length >= 2 ? polyfit1(x0, y0)[0] : 0, q1 = x1.length >= 2 ? polyfit1(x1, y1)[0] : 0;
+        return (t) => {
+            let off;
+            if (t < m[0]) off = sm[0] + q0 * (t - m[0]);
+            else if (t > m[n - 1]) off = sm[n - 1] + q1 * (t - m[n - 1]);
+            else off = interp(t, m, sm);
+            return t + off;
+        };
+    }
+
+    // ---------------- 筋電のフィルタ（emgsync_analyze.py の fft_filter と同じ考え方） ----------------
+    // 基数 2 の FFT（その場で計算）。tw は cos/sin の表（長さ n/2）
+    function fftInPlace(re, im, inverse, twc, tws) {
+        const n = re.length;
+        for (let i = 1, j = 0; i < n; i++) {
+            let bit = n >> 1;
+            for (; j & bit; bit >>= 1) j ^= bit;
+            j ^= bit;
+            if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+        }
+        const sgn = inverse ? 1 : -1;
+        for (let len = 2; len <= n; len <<= 1) {
+            const half = len >> 1, step = n / len;
+            for (let i = 0; i < n; i += len) {
+                for (let k = 0; k < half; k++) {
+                    const wr = twc[k * step], wi = sgn * tws[k * step];
+                    const a = i + k, b = a + half;
+                    const xr = re[b] * wr - im[b] * wi, xi = re[b] * wi + im[b] * wr;
+                    re[b] = re[a] - xr; im[b] = im[a] - xi;
+                    re[a] += xr; im[a] += xi;
+                }
+            }
+        }
+        if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+    }
+    // 0（d<=0）から 1（d>=TAPER_HZ）へ余弦でなだらかに上がる重み
+    function ramp(d) { const x = Math.min(1, Math.max(0, d / C.TAPER_HZ)); return 0.5 - 0.5 * Math.cos(Math.PI * x); }
+    // 電源周波数の推定（'auto' のとき）：50Hz・60Hz とその倍数の周りの強さを、すぐ外側と比べて大きい方
+    function detectMains(re, im, N, fs) {
+        const score = (f0) => {
+            let pk = 0, nb = 0;
+            for (let h = f0; h < Math.min(fs / 2, 4 * f0); h += f0) {
+                const k0 = Math.floor((h - 4) * N / fs), k1 = Math.ceil((h + 4) * N / fs);
+                for (let k = Math.max(1, k0); k <= k1; k++) {
+                    const f = k * fs / N, p = re[k] * re[k] + im[k] * im[k] + re[N - k] * re[N - k] + im[N - k] * im[N - k];
+                    const d = Math.abs(f - h);
+                    if (d <= 0.5) pk += p; else if (d >= 2 && d <= 4) nb += p;
+                }
+            }
+            return pk / Math.max(1e-30, nb / 4);   // 周りの 1Hz あたりに対する比（中心は 1Hz 幅、周りは 4Hz 幅）
+        };
+        const s50 = score(50), s60 = score(60);
+        return { mains: s60 > s50 && s60 > 2 ? 60 : 50, score50: s50, score60: s60 };
+    }
+    // 複数チャンネルを 2 つずつ組にして（実部・虚部に入れて）FFT で帯域通過＋電源ノイズ除去。
+    // 重みが実数で ±f で等しいので、組にしても互いに混ざらない。前後 1 秒を折り返して付け足してから処理する
+    function filterChannels(xsList, fs, mainsOpt) {
+        const n = xsList[0].length;
+        const pad = Math.min(Math.floor(fs), n - 1);
+        const L = n + 2 * pad;
+        let N = 1; while (N < L) N <<= 1;
+        const twc = new Float64Array(N / 2), tws = new Float64Array(N / 2);
+        for (let k = 0; k < N / 2; k++) { twc[k] = Math.cos(2 * Math.PI * k / N); tws[k] = Math.sin(2 * Math.PI * k / N); }
+        let mains = mainsOpt === 'auto' ? null : Number(mainsOpt), mainsInfo = null;
+        const out = [];
+        let w = null;
+        for (let c = 0; c < xsList.length; c += 2) {
+            const re = new Float64Array(N), im = new Float64Array(N);
+            const fill = (dst, x) => {
+                let s = 0;
+                for (let i = 0; i < pad; i++) dst[i] = x[pad - i];            // x[pad], …, x[1]
+                for (let i = 0; i < n; i++) dst[pad + i] = x[i];
+                for (let i = 0; i < pad; i++) dst[pad + n + i] = x[n - 2 - i];  // x[n-2], …, x[n-pad-1]
+                for (let i = 0; i < L; i++) s += dst[i];
+                const mean = s / L;
+                for (let i = 0; i < L; i++) dst[i] -= mean;
+            };
+            fill(re, xsList[c]);
+            if (c + 1 < xsList.length) fill(im, xsList[c + 1]);
+            fftInPlace(re, im, false, twc, tws);
+            if (mains === null) { mainsInfo = detectMains(re, im, N, fs); mains = mainsInfo.mains; }
+            if (!w) {
+                w = new Float64Array(N);
+                for (let k = 0; k < N; k++) {
+                    const f = Math.min(k, N - k) * fs / N;
+                    let v = ramp(f - (C.BAND_LO_HZ - C.TAPER_HZ)) * ramp((C.BAND_HI_HZ + C.TAPER_HZ) - f);
+                    if (mains > 0) for (let h = mains; h < fs / 2; h += mains) v *= ramp(Math.abs(f - h) - C.NOTCH_HALF_HZ);
+                    w[k] = v;
+                }
+            }
+            for (let k = 0; k < N; k++) { re[k] *= w[k]; im[k] *= w[k]; }
+            fftInPlace(re, im, true, twc, tws);
+            out.push(re.slice(pad, pad + n));
+            if (c + 1 < xsList.length) out.push(im.slice(pad, pad + n));
+        }
+        return { filt: out, mains, mainsInfo };
+    }
+
+    // ---------------- 本体 ----------------
+    // input:
+    //   fs, mains（50 | 60 | 0 | 'auto'）
+    //   bt: null または { idx, resync, arrival, vals: [チャンネルごとの ADC 配列], channels: [{ column, bits, name, role }] }
+    //   dev: { pcMs, tMs, mode, cycle, phase, pos(度), torque } の配列（同じ長さ）
+    //   rtc: [{ ms, rtcMs }]（読み取りに成功した組だけ。rtcMs は任意の起点からの ms）
+    //   params: [{ mode(0|1|2), t_ms, t1_s, t2_s, a1, a2, offset, palmarPower, dorsalPower }]
+    function analyze(input) {
+        const res = { notes: [], alignment: {} };
+        const dev = input.dev;
+        const nd = dev ? dev.tMs.length : 0;
+        if (nd < 2) { res.notes.push('デバイスのデータがない'); return res; }
+
+        // ---- デバイスの時刻 → 共通時刻 ----
+        const tms = unwrapU32(dev.tMs);
+        let toRtc = (t) => t, rtcOk = false;
+        if (input.rtc && input.rtc.length >= 3) {
+            const m = unwrapU32(input.rtc.map((r) => r.ms)), r = input.rtc.map((q) => q.rtcMs - input.rtc[0].rtcMs);
+            toRtc = r4ToRtcFunc(Array.from(m), r); rtcOk = true;
+            const q = polyfit1(Array.from(m), r.map((v, i) => v - m[i]));
+            res.alignment.r4_vs_rtc_ppm = q[0] * 1e6;
+        } else res.notes.push('RTC の組がないため、デバイスの時計を補正せずに合わせた');
+        const x0 = toRtc(tms[0]);
+        const xd = new Float64Array(nd), dd = new Float64Array(nd);
+        for (let i = 0; i < nd; i++) { xd[i] = toRtc(tms[i]) - x0; dd[i] = dev.pcMs[i] - xd[i]; }
+        const LD = lowerLine(xd, dd);
+        const tDev = new Float64Array(nd);
+        for (let i = 0; i < nd; i++) tDev[i] = (xd[i] * (1 + LD.slope) + LD.icpt) / 1000;
+        res.alignment.device = { clock_vs_pc_ppm: LD.slope * 1e6, blocks: LD.blocks, lower_line_gap_ms: LD.gap, rtc_corrected: rtcOk };
+
+        // ---- BITalino ----
+        const bt = input.bt, fs = input.fs || 1000;
+        let filt = null, valid = null, tE0 = 0, tEper = 1 / fs, nE = 0, chans = [];
+        if (bt && bt.idx.length > fs) {
+            chans = bt.channels;
+            const nf = bt.idx.length;
+            nE = bt.idx[nf - 1] + 1;
+            for (let k = 0; k < nf; k++) if (bt.idx[k] + 1 > nE) nE = bt.idx[k] + 1;
+            valid = new Uint8Array(nE);
+            for (let k = 0; k < nf; k++) valid[bt.idx[k]] = 1;
+            for (let k = 0; k < nf; k++) if (bt.resync[k]) { valid[bt.idx[k]] = 0; if (k > 0) valid[bt.idx[k - 1]] = 0; }
+            const xb = new Float64Array(nf), db = new Float64Array(nf);
+            for (let k = 0; k < nf; k++) { xb[k] = bt.idx[k] * 1000 / fs; db[k] = bt.arrival[k] - xb[k]; }
+            const LB = lowerLine(xb, db);
+            tE0 = LB.icpt / 1000; tEper = (1 + LB.slope) / fs;   // 共通時刻 [s] = tE0 + k × tEper
+            let lost = nE;
+            for (let k = 0; k < nE; k++) if (valid[k]) lost--;
+            res.alignment.bitalino = { frames: nf, lost_or_excluded: lost, clock_vs_pc_ppm: LB.slope * 1e6, blocks: LB.blocks, lower_line_gap_ms: LB.gap };
+            // mV に直し、欠けは前後から直線でつなぐ（valid の印は残す）
+            const filled = chans.map((ch, c) => {
+                const v = new Float64Array(nE).fill(NaN);
+                const a = bt.vals[c];
+                for (let k = 0; k < nf; k++) v[bt.idx[k]] = (a[k] / Math.pow(2, ch.bits) - 0.5) * C.EMG_VCC / C.EMG_GAIN * 1000;
+                for (let k = 0; k < nE; k++) if (!valid[k]) v[k] = NaN;
+                let prev = -1;
+                for (let k = 0; k < nE; k++) {
+                    if (Number.isNaN(v[k])) continue;
+                    if (prev < 0) for (let j = 0; j < k; j++) v[j] = v[k];
+                    else for (let j = prev + 1; j < k; j++) v[j] = v[prev] + (v[k] - v[prev]) * (j - prev) / (k - prev);
+                    prev = k;
+                }
+                if (prev >= 0) for (let j = prev + 1; j < nE; j++) v[j] = v[prev];
+                return v;
+            });
+            const F = filterChannels(filled, fs, input.mains === undefined ? 50 : input.mains);
+            filt = F.filt;
+            res.filter = { band_hz: [C.BAND_LO_HZ, C.BAND_HI_HZ], mains_hz: F.mains, mains_detect: F.mainsInfo };
+        } else res.notes.push('筋電（BITalino）のデータがない');
+
+        // 共通時刻 [t0, t1) の筋電の RMS [mV]（有効なサンプルだけ）。窓が短い・欠けが多いときは null
+        function winRms(c, t0, t1) {
+            if (!filt || t1 - t0 < C.MIN_WIN_S) return null;
+            const k0 = Math.max(0, Math.ceil((t0 - tE0) / tEper)), k1 = Math.min(nE, Math.ceil((t1 - tE0) / tEper));
+            if (k1 - k0 <= 0) return null;
+            let s = 0, nv = 0;
+            const f = filt[c];
+            for (let k = k0; k < k1; k++) if (valid[k]) { s += f[k] * f[k]; nv++; }
+            if (nv / (k1 - k0) < C.MIN_VALID_FRAC) return null;
+            return Math.sqrt(s / nv);
+        }
+        // 共通時刻 [t0, t1) のデバイスの値を集める
+        function devIn(t0, t1) { const a = []; for (let i = 0; i < nd; i++) if (tDev[i] >= t0 && tDev[i] < t1) a.push(i); return a; }
+
+        // ---- 区間分け（emgsync_analyze.py と同じ） ----
+        const segs = [];
+        let s = 0, lastDir = '';
+        for (let i = 1; i <= nd; i++) {
+            const brk = i === nd || dev.phase[i] !== dev.phase[i - 1] || dev.cycle[i] !== dev.cycle[i - 1] ||
+                        dev.mode[i] !== dev.mode[i - 1] || tDev[i] - tDev[i - 1] >= C.SEG_GAP_S;
+            if (!brk) continue;
+            const e = i, p = dev.phase[s], md = dev.mode[s];
+            let dir = '';
+            if (((md === 0 || md === 1) && p === 1) || (md === 2 && p === 2)) { lastDir = dev.pos[e - 1] - dev.pos[s] < 0 ? 'palmar' : 'dorsal'; dir = lastDir; }
+            else if (((md === 0 || md === 1) && p === 3) || (md === 2 && (p === 3 || p === 4))) dir = lastDir;
+            else if (md === 2 && p === 1) dir = dev.pos[e - 1] < 0 ? 'palmar' : 'dorsal';
+            const t0 = tDev[s];
+            const t1 = e < nd && tDev[e] - tDev[e - 1] < C.SEG_GAP_S ? tDev[e] : tDev[e - 1];
+            const seg = { mode: md, cycle: dev.cycle[s], phase: p, phase_name: (PHASE_NAMES[md] || {})[p] || '', direction: dir,
+                          t_start_s: t0, t_end_s: t1, i0: s, i1: e, t_ms: dev.tMs[s] };
+            if (filt) seg.rms_mV = chans.map((_, c) => winRms(c, t0, t1));
+            segs.push(seg);
+            s = i;
+        }
+        res.segments = segs;
+        res.report = filt ? buildReport(input, segs, chans, winRms, devIn, dev, tDev) : null;
+        res.channels = chans.map((c) => ({ column: c.column, name: c.name, role: c.role || '' }));
+        return res;
+    }
+
+    // 指令値の条件を一つの文字列に（同じ条件の回どうしだけを比べるため）
+    function condOf(p) {
+        if (!p) return null;
+        if (p.mode === 2) return { mode: 'assist', palmar_end_deg: p.a1, dorsal_end_deg: p.a2, palmarPower: p.palmarPower, dorsalPower: p.dorsalPower };
+        return { mode: 'simple', offsetAngle: p.offset, t1_s: p.t1_s, a1_deg: p.a1, t2_s: p.t2_s, a2_deg: p.a2, palmarPower: p.palmarPower, dorsalPower: p.dorsalPower };
+    }
+    function condKey(c) { return c ? Object.keys(c).map((k) => `${k}=${c[k]}`).join('|') : ''; }
+    // 区間の始まり（デバイスの時計）で有効だった指令値（同じ種類のモードのうち、その時刻以前で最後のもの）
+    function paramAt(params, tMs, assist) {
+        const ok = (p) => assist ? p.mode === 2 : (p.mode === 0 || p.mode === 1);
+        let best = null, first = null;
+        for (const p of params) {
+            if (!ok(p)) continue;
+            if (!first || p.t_ms < first.t_ms) first = p;
+            if (p.t_ms <= tMs && (!best || p.t_ms >= best.t_ms)) best = p;
+        }
+        return best || first;
+    }
+
+    // ---------------- レポート：伸張中・保持中の筋電の RMS と、安静時の RMS との比 ----------------
+    function buildReport(input, segs, chans, winRms, devIn, dev, tDev) {
+        const params = input.params || [];
+        const groups = new Map();   // 条件ごと
+        const getG = (cond) => {
+            const key = condKey(cond);
+            if (!groups.has(key)) groups.set(key, { key, cond, cycles: [], base: chans.map(() => []) });
+            return groups.get(key);
+        };
+        const contiguous = (a, b) => Math.abs(segs[b].t_start_s - segs[a].t_end_s) < 0.05;
+        const nc = chans.length;
+        const rmsAll = (t0, t1) => chans.map((_, c) => winRms(c, t0, t1));
+
+        for (let i = 0; i < segs.length; i++) {
+            const sg = segs[i];
+            const simple = sg.mode === 0 || sg.mode === 1, assist = sg.mode === 2;
+            // ---- 単純反復：往路（移動＋端点保持）と、続く復路の中心保持（安静の基準） ----
+            if (simple && sg.phase === 1 && sg.direction) {
+                const p = paramAt(params, sg.t_ms, false);
+                if (!p) continue;
+                const T = sg.direction === 'palmar' ? p.t1_s : p.t2_s;
+                const dur = sg.t_end_s - sg.t_start_s;
+                if (!(T > 0) || dur < T + C.HOLD_S * C.MIN_HOLD_FRAC) continue;   // 記録の端で途切れた往路は使わない
+                const g = getG(condOf(p));
+                const tm0 = sg.t_start_s, tm1 = sg.t_start_s + T, th0 = tm1 + C.SETTLE_S, th1 = sg.t_end_s;
+                const hd = devIn(th0, th1), pd = devIn(sg.t_start_s, sg.t_end_s);
+                const row = {
+                    t_s: sg.t_start_s, cycle: sg.cycle, direction: sg.direction,
+                    move_mV: rmsAll(tm0, tm1), hold_mV: rmsAll(th0, th1), base_mV: chans.map(() => null),
+                    torque_hold_mNm: hd.length ? hd.reduce((a, k) => a + Math.abs(dev.torque[k]), 0) / hd.length : null,
+                    angle_deg: pd.length ? (sg.direction === 'palmar' ? Math.min(...pd.map((k) => dev.pos[k])) : Math.max(...pd.map((k) => dev.pos[k]))) : null,
+                };
+                // 続く復路（間の短い「復路指令」は飛ばす）。中心に戻ってからの保持を安静の基準にする
+                let j = i + 1;
+                while (j < segs.length && segs[j].phase === 2 && segs[j].mode === sg.mode && contiguous(j - 1, j)) j++;
+                if (j < segs.length && segs[j].phase === 3 && segs[j].mode === sg.mode && contiguous(j - 1, j)) {
+                    const b = segs[j];
+                    if (b.t_end_s - b.t_start_s >= T + C.HOLD_S * C.MIN_HOLD_FRAC) {
+                        row.base_mV = rmsAll(b.t_start_s + T + C.SETTLE_S, b.t_end_s);
+                        row.base_mV.forEach((v, c) => g.base[c].push(v));
+                    }
+                }
+                g.cycles.push(row);
+            }
+            // ---- アシスト（参考）：伸張（S2）と続く保持（S3）。安静の基準は待機（S0） ----
+            if (assist && sg.phase === 2 && sg.direction) {
+                const p = paramAt(params, sg.t_ms, true);
+                const g = getG(condOf(p) || { mode: 'assist' });
+                const row = { t_s: sg.t_start_s, cycle: sg.cycle, direction: sg.direction,
+                              move_mV: rmsAll(sg.t_start_s, sg.t_end_s), hold_mV: chans.map(() => null), base_mV: chans.map(() => null),
+                              torque_hold_mNm: null, angle_deg: null };
+                const j = i + 1;
+                if (j < segs.length && segs[j].phase === 3 && segs[j].mode === 2 && contiguous(i, j)) {
+                    const h = segs[j];
+                    row.hold_mV = rmsAll(h.t_start_s + C.SETTLE_S, h.t_end_s);
+                    const hd = devIn(h.t_start_s + C.SETTLE_S, h.t_end_s), pd = devIn(sg.t_start_s, h.t_end_s);
+                    row.torque_hold_mNm = hd.length ? hd.reduce((a, k) => a + Math.abs(dev.torque[k]), 0) / hd.length : null;
+                    row.angle_deg = pd.length ? (sg.direction === 'palmar' ? Math.min(...pd.map((k) => dev.pos[k])) : Math.max(...pd.map((k) => dev.pos[k]))) : null;
+                }
+                g.cycles.push(row);
+            }
+            if (assist && sg.phase === 0) {
+                const p = paramAt(params, sg.t_ms, true);
+                const g = getG(condOf(p) || { mode: 'assist' });
+                rmsAll(sg.t_start_s + C.ASSIST_WAIT_SKIP_S, sg.t_end_s).forEach((v, c) => g.base[c].push(v));
+            }
+        }
+
+        // ---- 条件ごとにまとめる ----
+        const out = [];
+        for (const g of groups.values()) {
+            if (!g.cycles.length) continue;
+            const baseMed = g.base.map((a) => { const s = summary(a); return s ? s.median : null; });
+            const dirs = {};
+            for (const d of ['palmar', 'dorsal']) {
+                const rows = g.cycles.filter((r) => r.direction === d);
+                if (!rows.length) continue;
+                const channels = chans.map((ch, c) => {
+                    const mv = rows.map((r) => r.move_mV[c]), hv = rows.map((r) => r.hold_mV[c]);
+                    const b = baseMed[c];
+                    const ratio = (arr) => (b ? summary(arr.map((v) => (v === null ? null : v / b))) : null);
+                    const uv = (arr) => { const s2 = summary(arr); return s2 ? { median: s2.median * 1000, p25: s2.p25 * 1000, p75: s2.p75 * 1000, n: s2.n } : null; };
+                    return { column: ch.column, name: ch.name, role: ch.role || '', stretched: (ch.role || '') === STRETCHED_ROLE[d],
+                             shortened: (ch.role || '') === SHORTENED_ROLE[d],
+                             move_uV: uv(mv), hold_uV: uv(hv), move_ratio: ratio(mv), hold_ratio: ratio(hv) };
+                });
+                dirs[d] = { n: rows.length, channels,
+                            torque_hold_mNm: summary(rows.map((r) => r.torque_hold_mNm)),
+                            angle_deg: summary(rows.map((r) => r.angle_deg)) };
+            }
+            out.push({
+                key: g.key, cond: g.cond, mode: g.cond ? g.cond.mode : '',
+                base_uV: chans.map((ch, c) => ({ column: ch.column, median: baseMed[c] === null ? null : baseMed[c] * 1000, n: g.base[c].filter((v) => v !== null).length })),
+                dirs,
+                cycles: g.cycles.map((r) => ({ t_s: r.t_s, cycle: r.cycle, direction: r.direction,
+                    move_uV: r.move_mV.map((v) => (v === null ? null : v * 1000)), hold_uV: r.hold_mV.map((v) => (v === null ? null : v * 1000)),
+                    base_uV: r.base_mV.map((v) => (v === null ? null : v * 1000)), torque_hold_mNm: r.torque_hold_mNm, angle_deg: r.angle_deg })),
+            });
+        }
+        // 主な結果：単純反復のうち回数の最も多い条件（なければアシスト）
+        const score = (g) => (g.mode === 'simple' ? 1e6 : 0) + g.cycles.length;
+        let main = -1;
+        out.forEach((g, k) => { if (main < 0 || score(g) > score(out[main])) main = k; });
+        return {
+            version: 2,
+            definition: '向きごとに、伸ばされる側の筋（伸張側：掌屈→伸筋、背屈→屈筋）と短くなる側の筋（短縮側：掌屈→屈筋、背屈→伸筋）の、移動中と端点保持中の筋電 RMS を、安静時（中心で保持中。アシストは待機中）の RMS の中央値で割った比。回ごとの値の中央値',
+            settings: { settle_s: C.SETTLE_S, min_win_s: C.MIN_WIN_S, min_valid_frac: C.MIN_VALID_FRAC, hold_s: C.HOLD_S, min_hold_frac: C.MIN_HOLD_FRAC, assist_wait_skip_s: C.ASSIST_WAIT_SKIP_S },
+            groups: out, main,
+        };
+    }
+
+    return { analyze, C, PHASE_NAMES, STRETCHED_ROLE, SHORTENED_ROLE, summary, condKey };
+})();
+// ==ANALYSIS-END==
+
     // ================= 共通 =================
     const $ = (id) => document.getElementById(id);
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -940,11 +1519,12 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
         return sorted[Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1)))];
     }
 
-    // 筋電測定を使う端末か：PC 版 Chrome/Edge（Web Serial あり・モバイルでない）だけ。
-    // Android の Chrome 138 以降にも Web Serial はあるが、今回は PC での使用を前提とする（設計検討 §3.11）
-    const IS_MOBILE = (navigator.userAgentData && typeof navigator.userAgentData.mobile === 'boolean')
-        ? navigator.userAgentData.mobile : /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-    const EMG_ENABLED = !!navigator.serial && !IS_MOBILE;
+    // 筋電測定を使う端末か：Web Serial のあるブラウザ（PC 版 Chrome/Edge、Android の Chrome 138 以降）。
+    // iPhone・iPad（Web Serial なし）では筋電測定のボタンを出さない（設計検討 §3.11）。
+    // ※大きい Android タブレットの Chrome は PC 向けの表示（UA に Android を含まない）で開くことがあるため、
+    //   端末の種類を UA で分けない（カメラは一覧の名前から前面・背面を判断する）
+    const EMG_ENABLED = !!navigator.serial;
+    const IS_TOUCH = navigator.maxTouchPoints > 0;   // 指で操作する端末（カメラの許可前の選択肢に使う）
 
     const RATE = 1000;                  // BITalino のサンプリング周波数（EMG は事実上 1000Hz のみ。設計検討 §1.3）
     let viewOn = false;                 // 筋電測定の画面を開いているか
@@ -956,6 +1536,10 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
     let unsaved = false;                // 保存していない記録があるか（ページを閉じるときに確認する）
     let stallMax = 0, lastTick = performance.now();
     const TICK_MS = 50;
+    let recSubject = '';                // この記録の被験者ID（記録開始時に確定）
+    const BT_STALL_MS = 2000;           // BITalino のデータがこれ以上届かなければ「途絶」と表示する
+                                        // （Android の Bluetooth では切断の通知が届かないため、データの途絶で気づく）
+    let btLastArrival = 0, btStalled = false, btConnLabel = ['未接続', ''];
 
     // ================= BITalino =================
     let btPort = null, btReader = null, btWriter = null, btReadLoopDone = null;
@@ -963,17 +1547,37 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
     let btTextBuf = '', btTextResolve = null, btVersionStr = '';
     let btAcq = false;                  // BITalino が計測中か
     let parser = null, rec = null, btFirstArrival = null;
-    let chList = [], chNames = [];
+    let chList = [], chNames = [], chRoles = [];
 
-    // チャンネル選択欄（既定は A1・A2）
+    // チャンネル選択欄：使うか・筋の役割（屈筋／伸筋。レポートで「伸ばされる側の筋」を決めるのに使う）・筋の名前。
+    // 既定は A1＝屈筋・A2＝伸筋。設定はこの端末のブラウザに覚えておく
+    const CH_STORE = 'wristRehab.emgChannels.v1';
+    const ROLE_OPTS = [['flex', '屈筋'], ['ext', '伸筋'], ['', '—']];
     (function buildChannelRow() {
+        let saved = null;
+        try { saved = JSON.parse(localStorage.getItem(CH_STORE)); } catch (_) { /* 無視 */ }
         const row = $('emgChRow');
         for (let i = 0; i < 6; i++) {
-            const w = document.createElement('label');
-            w.innerHTML = `<input type="checkbox" id="emgCh${i}" ${i < 2 ? 'checked' : ''}> A${i + 1} <input type="text" id="emgChn${i}" placeholder="筋の名前">`;
+            const s = (Array.isArray(saved) && saved[i]) || { on: i < 2, role: i === 0 ? 'flex' : i === 1 ? 'ext' : '', name: '' };
+            const w = document.createElement('div');
+            w.className = 'emg-ch';
+            const lb = document.createElement('label');
+            const cb = document.createElement('input'); cb.type = 'checkbox'; cb.id = `emgCh${i}`; cb.checked = !!s.on;
+            lb.append(cb, ` A${i + 1}`);
+            const sel = document.createElement('select'); sel.id = `emgChr${i}`;
+            for (const [v, t] of ROLE_OPTS) { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); }
+            sel.value = s.role || '';
+            const tx = document.createElement('input'); tx.type = 'text'; tx.id = `emgChn${i}`; tx.placeholder = '筋の名前'; tx.value = s.name || '';
+            w.append(lb, sel, tx);
             row.appendChild(w);
+            for (const el of [cb, sel, tx]) el.addEventListener('change', saveChannels);
         }
     })();
+    function saveChannels() {
+        const a = [];
+        for (let i = 0; i < 6; i++) a.push({ on: $(`emgCh${i}`).checked, role: $(`emgChr${i}`).value, name: $(`emgChn${i}`).value.trim() });
+        try { localStorage.setItem(CH_STORE, JSON.stringify(a)); } catch (_) { /* 無視 */ }
+    }
     function selectedChannels() { const a = []; for (let i = 0; i < 6; i++) if ($(`emgCh${i}`).checked) a.push(i); return a; }
     function setBtConn(text, cls) { const el = $('emgBtConn'); el.textContent = text; el.className = cls || ''; }
 
@@ -1034,7 +1638,8 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
         await btSendByte(0xFF);          // 計測中なら停止。待機中は無視される（fw uart.c:122,127）
         await sleep(300);
         const v = await btReadVersion();
-        setBtConn(v ? `接続（${v}）` : '接続（応答なし）', v ? 'ok' : 'ng');
+        btConnLabel = [v ? `接続（${v}）` : '接続（応答なし）', v ? 'ok' : 'ng'];
+        setBtConn(...btConnLabel);
         if (v) elog(`BITalino に接続：${v}`, 'connect');
         refreshButtons();
     }
@@ -1047,6 +1652,7 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
         try { if (btWriter) { btWriter.releaseLock(); btWriter = null; } } catch (_) {}
         try { await btReadLoopDone; } catch (_) {}
         try { if (p) await p.close(); } catch (e) { elog('BITalino：閉じるときのエラー: ' + e.message, 'error'); }
+        btConnLabel = ['未接続', '']; btStalled = false;
         setBtConn('未接続'); refreshButtons(); elog('BITalino を切断した');
     }
 
@@ -1107,6 +1713,7 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
     // 受け取ったバイト列を解読する
     function onBtChunk(value, arrival) {
         if (btFirstArrival === null) btFirstArrival = arrival;
+        btLastArrival = arrival;
         const got = parser.push(value, arrival);
         if (got > 0) { rec.chunkT.push(arrival - recStartPc); rec.chunkLastIdx.push(parser.index); }
     }
@@ -1197,6 +1804,9 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
         if (!EMG_ENABLED) return;
         viewOn = on;
         $('emgSection').classList.toggle('hidden', !on);
+        document.body.classList.toggle('emg-view', on);   // 広い画面では筋電測定の画面だけ横幅を広げる
+        // カメラは画面を移っても止めない（条件を変えて戻るたびに入れ直さなくてよいように）。止めるのは OFF ボタン
+        if (on) { if (!camStream) camFill(); refreshTrend(); }
         refreshNow();
         devSync();
     };
@@ -1313,11 +1923,17 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
     async function startRec() {
         btUsed = !!btPort; devUsed = !!devNotifyChar;
         if (!btUsed && !devUsed) { elog('BITalino も、送り返しに対応したデバイスもつながっていません', 'error'); return; }
+        await dirEnsure();                // 保存先フォルダの許可（切れていれば頼み直す。ボタンを押した直後でないと頼めない）
         let cmd = 0;
+        recSubject = $('emgSubject').value.trim();
+        try { localStorage.setItem(SUBJ_STORE, recSubject); } catch (_) { /* 無視 */ }
+        lastAnalysis = null; $('repCard').classList.add('hidden');
         if (btUsed) {
             chList = selectedChannels();
             if (chList.length === 0) { elog('BITalino のチャンネルを選んでください', 'error'); return; }
             chNames = chList.map((i) => $(`emgChn${i}`).value.trim());
+            chRoles = chList.map((i) => $(`emgChr${i}`).value);
+            btLastArrival = performance.now(); btStalled = false;
             btMode = 'discard';
             await btSendByte((RATE_CODE[RATE] << 6) | 0x03);              // py:202
             cmd = 0x01;
@@ -1333,6 +1949,8 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
         recStartPc = performance.now(); recStartDate = new Date();
         recording = true; unsaved = true;
         if (btUsed) { btMode = 'frames'; await btWriter.write(Uint8Array.of(cmd)); btAcq = true; }
+        camRecStart();                    // カメラが ON なら動画も撮る
+        wakeOn();                         // 記録中は画面を消さない（タブレットで画面が消えると受信が止まりうる）
         // デバイスの送り返し：筋電測定の画面を開いた時点で購読済みのはず（まだなら購読する）。
         // 購読済みなら、記録開始より前に受けた最新の指令値 M を記録の先頭に入れる（pc_ms は負＝記録開始時点で有効だった値。
         // 解析スクリプトもこの扱い）。新たに購読した場合はファームが購読直後に M を送るので、それが先頭になる
@@ -1342,7 +1960,8 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
             if (!devNotifying) { devUsed = false; elog('デバイスの送り返しを受けられない（BITalino だけ記録する）', 'error'); }
         }
         refreshButtons(); setCanvasHeight();
-        elog(`記録開始：` + (btUsed ? `BITalino ${chList.map((i) => 'A' + (i + 1)).join(',')}` : 'BITalino なし') + `、デバイス ${devUsed ? 'あり' : 'なし'}`, 'success');
+        elog(`記録開始：` + (recSubject ? `被験者 ${recSubject}、` : '') + (btUsed ? `BITalino ${chList.map((i) => 'A' + (i + 1)).join(',')}` : 'BITalino なし') +
+             `、デバイス ${devUsed ? 'あり' : 'なし'}、動画 ${camUsed ? 'あり' : 'なし'}`, 'success');
     }
 
     async function stopRec() {
@@ -1354,9 +1973,15 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
             await sleep(300);                                           // 送信途中のフレームを受け切る
             btMode = 'discard'; btAcq = false;
         }
+        await camRecStop();
+        wakeOff();
+        if (btStalled) { btStalled = false; setBtConn(...btConnLabel); }
         refreshButtons(); refreshStats();
         elog(`記録停止：` + (btUsed && parser ? `BITalino 受信 ${parser.frames}・取りこぼし ${parser.lost}` : 'BITalino なし') +
-             (devUsed ? `、デバイス 受信 ${devStats.count}・取りこぼし ${devStats.lost}` : '') + `。「保存」でファイルに残す`, 'success');
+             (devUsed ? `、デバイス 受信 ${devStats.count}・取りこぼし ${devStats.lost}` : '') +
+             (camUsed ? `、動画 ${camFrames.length} コマ` : '') + (dataDir ? '' : `。「保存」でファイルに残す`), 'success');
+        await runReport();                // 筋緊張の指標を計算して「結果」に出す
+        if (dataDir) await save();        // 保存先フォルダがあれば自動で保存する（保存したファイルが経過になる）
     }
 
     function refreshButtons() {
@@ -1365,8 +1990,14 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
         $('emgBtDisconnect').disabled = !bt || recording;
         $('emgStart').disabled = recording || (!bt && !dn);
         $('emgStop').disabled = !recording;
-        $('emgSave').disabled = recording || !((rec && rec.count > 0) || devRows.length > 0);
-        for (let i = 0; i < 6; i++) { $(`emgCh${i}`).disabled = recording; $(`emgChn${i}`).disabled = recording; }
+        $('emgSave').disabled = recording || saving || !((rec && rec.count > 0) || devRows.length > 0);
+        $('dirPick').disabled = recording || saving;
+        $('dirAllow').disabled = recording || saving;
+        for (let i = 0; i < 6; i++) { $(`emgCh${i}`).disabled = recording; $(`emgChn${i}`).disabled = recording; $(`emgChr${i}`).disabled = recording; }
+        $('emgSubject').disabled = recording;
+        $('camSelect').disabled = recording || camBusy;      // 記録中はカメラを切り替えない
+        $('camToggle').disabled = recording || camBusy || (!camStream && !$('camSelect').value);
+        $('camToggle').textContent = camStream ? 'OFF' : 'ON';
         $('emgRecBadge').classList.toggle('hidden', !recording);
     }
 
@@ -1374,9 +2005,16 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
     // 受信数・取りこぼし等の集計は画面には出さず、保存時に meta.json に残す（devSummary・parser）
     function refreshStats() {
         if (!recording) return;
-        const sec = Math.floor((performance.now() - recStartPc) / 1000);
+        const now = performance.now();
+        const sec = Math.floor((now - recStartPc) / 1000);
         $('emgElapsed').textContent = sec;
         $('emgRecBadge').textContent = `● ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+        // BITalino のデータの途絶（Android では切断の通知が来ないため、ここで気づく）。届き始めたら表示を戻す
+        if (btUsed && btAcq) {
+            const stalled = now - btLastArrival > BT_STALL_MS;
+            if (stalled && !btStalled) { btStalled = true; setBtConn('受信途絶', 'ng'); elog('BITalino のデータが届いていない（電源・距離・電池を確認）', 'error'); }
+            else if (!stalled && btStalled) { btStalled = false; setBtConn(...btConnLabel); elog('BITalino の受信が戻った'); }
+        }
     }
 
     // ================= 波形の表示 =================
@@ -1401,9 +2039,12 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
     function drawWave() {
         const cv = $('emgWave');
         if (!cv || cv.offsetParent === null) return;   // 欄が隠れているときは描かない
-        const W = cv.clientWidth, H = cv.clientHeight;
-        if (cv.width !== W) cv.width = W; if (cv.height !== H) cv.height = H;
+        const W = cv.clientWidth, H = cv.clientHeight, dpr = window.devicePixelRatio || 1;
+        // 高精細の画面（タブレット等）でもにじまないよう、画素数を表示倍率に合わせ、座標は CSS の px のまま描く
+        if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
+        if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
         const g = cv.getContext('2d');
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
         g.clearRect(0, 0, W, H);
         const np = panelCount();
         if (np === 0 || recStartDate === null) return;
@@ -1498,7 +2139,7 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
                 const a = pts[k - 1], b = pts[k];
                 if (a.phase === b.phase && a.mode === b.mode) continue;
                 const nm = (PHASE_NAMES[b.mode] || {})[b.phase];
-                if (!nm) continue;
+                if (!nm || nm.endsWith('指令')) continue;   // 一瞬で終わる「往路指令」「復路指令」は、次の段階と重なるので出さない
                 const x = xOf(b.tMs + off);
                 if (x < 0 || x > W) continue;
                 g.strokeStyle = '#7c3aed';
@@ -1507,6 +2148,762 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
             }
             g.restore();
         }
+    }
+
+    // ================= 小さな道具 =================
+    // 要素を作る（文字は textContent で入れる＝筋の名前などをそのまま HTML として解釈しない）
+    function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
+    const degText = (v) => (v < 0 ? `掌屈${-v}°` : v > 0 ? `背屈${v}°` : '0°');
+    // 条件（指令値）を短い文字に
+    function condText(c) {
+        if (!c) return '条件不明';
+        if (c.mode === 'assist') return `アシスト　掌屈端 ${degText(c.palmar_end_deg)} ${c.palmarPower}%　背屈端 ${degText(c.dorsal_end_deg)} ${c.dorsalPower}%`;
+        return `単純反復　中心${degText(c.offsetAngle)}　掌屈 ${Number(c.t1_s).toFixed(1)}秒→${degText(c.a1_deg)} ${c.palmarPower}%　` +
+               `背屈 ${Number(c.t2_s).toFixed(1)}秒→${degText(c.a2_deg)} ${c.dorsalPower}%`;
+    }
+    const fmtX = (s) => (s && Number.isFinite(s.median) ? `×${s.median.toFixed(2)}` : '—');
+    const fmtUv = (v) => (v === null || v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(1));
+    const guessRole = (nm) => (/屈筋/.test(nm) ? 'flex' : /伸筋/.test(nm) ? 'ext' : '');
+
+    // ================= カメラ（動画の同時記録） =================
+    // カメラを ON にしておくと、記録開始で動画も撮る（音声は録らない）。
+    // 時刻の対応：プレビューの <video> の requestVideoFrameCallback で、コマごとの撮影時刻（captureTime）を
+    // 記録と同じ PC の時計（記録開始からの ms）で残す。保存時に「動画の時刻 0 ＝ 共通の時刻の何 ms か」を meta.json に書く
+    const CAM_MIME_CANDIDATES = ['video/mp4;codecs=avc1.42E01F', 'video/mp4;codecs=avc1', 'video/mp4',
+                                 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];   // 再生しやすい MP4 を優先
+    const CAM_BITRATE = 2500000;        // 2.5Mbps（720p・30fps で 1 分あたり約 19MB）
+    const CAM_STORE = 'wristRehab.camera.v1';
+    let camStream = null, camBusy = false, camLabel = '', camSettings = null, camGen = 0;
+    let camRec = null, camChunks = [], camFrames = [], camMimeUsed = '', camUsed = false;
+    let camStartCallMs = null, camStartMs = null, camStopMs = null;
+
+    // カメラの名前を分かりやすく（タブレットの前面・背面）
+    function camFriendly(label) {
+        if (/front|user|前面|フロント/i.test(label)) return 'インカメ';
+        if (/back|rear|environment|背面|リア/i.test(label)) return '外カメ';
+        return label;
+    }
+    // カメラの選択肢を作る。許可の前は名前が分からないので、指で操作する端末なら「外カメ／インカメ」、それ以外は「カメラ」
+    async function camFill() {
+        const sel = $('camSelect');
+        const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
+        let saved = sel.value;
+        if (!saved) { try { saved = localStorage.getItem(CAM_STORE) || ''; } catch (_) { saved = ''; } }
+        let list = [];
+        try { if (navigator.mediaDevices) list = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput'); } catch (_) { /* 無視 */ }
+        sel.textContent = '';
+        const named = list.filter((d) => d.deviceId && d.label);
+        if (named.length) {
+            const seen = {};
+            for (const d of named) {
+                let t = camFriendly(d.label);
+                seen[t] = (seen[t] || 0) + 1;
+                if (seen[t] > 1) t += ` ${seen[t]}`;
+                add('id:' + d.deviceId, t);
+            }
+        } else if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+            if (IS_TOUCH) { add('facing:environment', '外カメ'); add('facing:user', 'インカメ'); }
+            else add('default', 'カメラ');
+        }
+        if (!sel.options.length) add('', 'カメラなし');
+        const opts = [...sel.options];
+        if (opts.some((o) => o.value === saved)) sel.value = saved;
+        else if (saved.startsWith('facing:')) {        // 許可前に選んだ向きを、名前の付いた一覧の中で選び直す
+            const want = saved === 'facing:user' ? 'インカメ' : '外カメ';
+            const o = opts.find((x) => x.textContent.startsWith(want));
+            if (o) sel.value = o.value;
+        }
+        if (camStream && camSettings && camSettings.deviceId && opts.some((o) => o.value === 'id:' + camSettings.deviceId)) sel.value = 'id:' + camSettings.deviceId;
+        refreshButtons();
+    }
+    // カメラを開いてプレビューを出す
+    async function camOn() {
+        const v = $('camSelect').value;
+        if (!v || !navigator.mediaDevices) return;
+        camBusy = true; refreshButtons(); $('camState').textContent = '起動中…';
+        const base = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
+        let video = base;
+        if (v.startsWith('id:')) video = { ...base, deviceId: { exact: v.slice(3) } };
+        else if (v.startsWith('facing:')) video = { ...base, facingMode: { ideal: v.slice(7) } };
+        try {
+            camStream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+            const tr = camStream.getVideoTracks()[0];
+            camSettings = tr.getSettings ? tr.getSettings() : null;
+            camLabel = tr.label || '';
+            tr.addEventListener('ended', () => {
+                elog('カメラが切れた' + (recording ? '（動画はここまで）' : ''), 'error');
+                if (!recording) camOff();
+            });
+            const pv = $('camPreview');
+            pv.srcObject = camStream; pv.classList.remove('hidden');
+            try { await pv.play(); } catch (_) { /* 自動再生は muted なので通常は失敗しない */ }
+            camFrameLoop();
+            try { localStorage.setItem(CAM_STORE, v); } catch (_) { /* 無視 */ }
+            $('camState').textContent = camSettings && camSettings.width ? `${camSettings.width}×${camSettings.height}` : '';
+            await camFill();   // 許可の後は、名前の付いた一覧に替える
+        } catch (e) {
+            camStream = null; $('camState').textContent = '';
+            elog('カメラを開けない: ' + e.message, 'error');
+        } finally { camBusy = false; refreshButtons(); }
+    }
+    // カメラを止める（動画を記録中は止めない）
+    function camOff() {
+        if (camRec && camRec.state !== 'inactive') return;
+        camGen++;
+        if (camStream) camStream.getTracks().forEach((t) => t.stop());
+        camStream = null;
+        const pv = $('camPreview'); pv.srcObject = null; pv.classList.add('hidden');
+        $('camState').textContent = '';
+        refreshButtons();
+    }
+    // コマごとの時刻を残す（記録中だけ）。カメラを開き直すたびに新しい回し方にする（古いものは次のコマで止まる）
+    function camFrameLoop() {
+        const pv = $('camPreview');
+        if (!('requestVideoFrameCallback' in HTMLVideoElement.prototype)) return;
+        const gen = ++camGen;
+        const cb = (now, md) => {
+            if (gen !== camGen || !camStream) return;
+            if (recording && camUsed) {
+                camFrames.push({ frame: md.presentedFrames, cb: now - recStartPc,
+                                 cap: md.captureTime !== undefined ? md.captureTime - recStartPc : null,
+                                 disp: md.expectedDisplayTime - recStartPc, media: md.mediaTime, w: md.width, h: md.height });
+            }
+            pv.requestVideoFrameCallback(cb);
+        };
+        pv.requestVideoFrameCallback(cb);
+    }
+    // 使える動画の形式（null＝記録できない）
+    function camPickMime() {
+        if (!window.MediaRecorder) return null;
+        for (const m of CAM_MIME_CANDIDATES) if (MediaRecorder.isTypeSupported(m)) return m;
+        return '';
+    }
+    // 記録開始時：カメラが ON なら動画の記録を始める
+    function camRecStart() {
+        camUsed = false; camChunks = []; camFrames = []; camStartCallMs = camStartMs = camStopMs = null;
+        if (!camStream) return;
+        const mime = camPickMime();
+        if (mime === null) { elog('このブラウザは動画を記録できない', 'error'); return; }
+        try {
+            camRec = new MediaRecorder(camStream, mime ? { mimeType: mime, videoBitsPerSecond: CAM_BITRATE } : { videoBitsPerSecond: CAM_BITRATE });
+        } catch (e) { elog('動画の記録を始められない: ' + e.message, 'error'); camRec = null; return; }
+        camMimeUsed = camRec.mimeType || mime || 'video/webm';
+        camRec.ondataavailable = (e) => { if (e.data && e.data.size) camChunks.push(e.data); };
+        camRec.onstart = () => { camStartMs = performance.now() - recStartPc; };
+        camRec.onerror = (e) => elog('動画の記録エラー: ' + (e.error ? e.error.message : ''), 'error');
+        camStartCallMs = performance.now() - recStartPc;
+        camRec.start(1000);   // 1 秒ごとにデータを受け取る
+        camUsed = true;
+    }
+    // 記録停止時：動画の記録を止め、最後のデータを受け取るまで待つ
+    async function camRecStop() {
+        if (!camRec) return;
+        const r = camRec; camRec = null;
+        if (r.state !== 'inactive') await new Promise((res) => { r.onstop = res; r.stop(); setTimeout(res, 3000); });
+        camStopMs = performance.now() - recStartPc;
+        refreshButtons();
+    }
+    // 動画の中の時刻 0 に当たる共通の時刻（記録開始からの ms）の見積もり：
+    // 記録を始めた後に最初に画面へ届いたコマの撮影時刻（撮影時刻が無ければ表示予定時刻）
+    function camOffsetMs() {
+        if (camStartCallMs === null) return null;
+        const f = camFrames.find((x) => x.cb >= camStartCallMs);
+        if (!f) return camStartMs;
+        return +(f.cap !== null ? f.cap : f.disp).toFixed(2);
+    }
+
+    // ================= 記録中は画面を消さない（Screen Wake Lock） =================
+    let wakeLock = null;
+    async function wakeOn() {
+        try {
+            if ('wakeLock' in navigator && !wakeLock) {
+                wakeLock = await navigator.wakeLock.request('screen');
+                wakeLock.addEventListener('release', () => { wakeLock = null; });
+            }
+        } catch (_) { /* 使えない環境では何もしない */ }
+    }
+    function wakeOff() { try { if (wakeLock) wakeLock.release(); } catch (_) { /* 無視 */ } wakeLock = null; }
+    // 画面が裏に回ると自動で外れるので、戻ったときに付け直す
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && recording) wakeOn(); });
+
+    // ================= 記録停止後の解析（筋緊張の指標） =================
+    let lastAnalysis = null;
+    // 記録した生データを、解析（EMGAN.analyze）に渡す形にする
+    function buildAnalysisInput() {
+        let bt = null;
+        if (btUsed && rec && rec.count > 0) {
+            const n = rec.count, nc = rec.n;
+            const idx = new Int32Array(n), rs = new Uint8Array(n), arr = new Float64Array(n), vals = [];
+            for (let c = 0; c < nc; c++) vals.push(new Uint16Array(n));
+            for (let k = 0; k < n; k++) {
+                const b = rec.blocks[Math.floor(k / rec.CH)], j = k % rec.CH;
+                idx[k] = b.idx[j]; rs[k] = (b.dig[j] >> 4) & 1; arr[k] = b.arr[j];
+                for (let c = 0; c < nc; c++) vals[c][k] = b.val[j * nc + c];
+            }
+            bt = { idx, resync: rs, arrival: arr, vals,
+                   channels: chList.map((i, c) => ({ column: 'A' + (i + 1), bits: c >= 4 ? 6 : 10, name: chNames[c] || '',
+                                                     role: chRoles[c] || guessRole(chNames[c] || '') })) };
+        }
+        const dev = devUsed && devRows.length > 1 ? {
+            pcMs: devRows.map((r) => r.pcMs), tMs: devRows.map((r) => r.tMs), mode: devRows.map((r) => r.mode),
+            cycle: devRows.map((r) => r.cycle), phase: devRows.map((r) => r.phase),
+            pos: devRows.map((r) => r.pos / POS_SCALE), torque: devRows.map((r) => r.torque),
+        } : null;
+        const rtc = devRtc.filter((r) => r.ok).map((r) => ({ ms: r.ms, rtcMs: rtcMs(r) }));
+        // 停止（mode 0）の指令値は条件として使わない（-1）
+        const params = devParams.map((m) => ({ mode: m.mode === 0 ? -1 : m.mode, t_ms: m.tMs, t1_s: m.t1 / 10, t2_s: m.t2 / 10,
+                                               a1: m.a1, a2: m.a2, offset: m.offsetAngle, palmarPower: m.palmarPower, dorsalPower: m.dorsalPower }));
+        return { fs: RATE, mains: 'auto', bt, dev, rtc, params };
+    }
+    function showRep(text) { const b = $('repBody'); b.textContent = ''; b.appendChild(el('div', 'rep-status', text)); }
+    // 解析して「結果」に出す。保存先フォルダがあれば、保存したファイルが経過になる（フォルダが使えないブラウザでは、ブラウザの中に残す）
+    async function runReport() {
+        $('repCard').classList.remove('hidden');
+        $('repWhen').textContent = recStartDate ? recStartDate.toLocaleString() : '';
+        showRep('解析中…');
+        await sleep(50);                 // 「解析中」を先に表示させる
+        try {
+            const input = buildAnalysisInput();
+            if (!input.dev) { lastAnalysis = null; showRep('デバイスのデータなし'); return; }
+            const t0 = performance.now();
+            lastAnalysis = EMGAN.analyze(input);
+            lastAnalysis.elapsed_ms = Math.round(performance.now() - t0);
+            let entry = null, prev = null;
+            if (lastAnalysis.report && lastAnalysis.report.main >= 0) {
+                entry = makeEntry(lastAnalysis.report, lastAnalysis.filter ? lastAnalysis.filter.mains_hz : null,
+                                  recSubject, recStartDate.toISOString(), recBase());
+                if (recSubject) {
+                    if (trendSubject !== recSubject) await refreshTrend();
+                    // 前回＝同じ被験者・同じ条件の、この記録より前の回
+                    if (trendSubject === recSubject) {
+                        prev = trendAll.filter((x) => x.cond_key === entry.cond_key && x.start_iso < entry.start_iso && x.key !== entry.key).pop() || null;
+                    }
+                    if (!FS_OK) { histUpsert(entry); refreshTrend(); }   // フォルダが使えないブラウザ：ブラウザの中に残す
+                }
+            }
+            renderReport(lastAnalysis, entry, prev);
+            elog(`解析：${lastAnalysis.elapsed_ms}ms` + (lastAnalysis.filter ? `・電源 ${lastAnalysis.filter.mains_hz}Hz` : ''));
+        } catch (e) {
+            lastAnalysis = null; showRep('解析できなかった'); elog('解析エラー: ' + e.message, 'error');
+        }
+    }
+    const ROLE_JA = { flex: '屈筋', ext: '伸筋' };
+    const SIDE_JA = { stretch: '伸張側', shorten: '短縮側' };
+    // 伸張側・短縮側の印（version 1 のレポートには shortened が無いので、役割から決める）
+    const isStretched = (c, d) => (c.stretched !== undefined ? !!c.stretched : (c.role || '') === EMGAN.STRETCHED_ROLE[d]);
+    const isShortened = (c, d) => (c.shortened !== undefined ? !!c.shortened : (c.role || '') === EMGAN.SHORTENED_ROLE[d]);
+    // 結果を描く：向きごとに、伸張側と短縮側の筋の「移動中」「保持」の安静時との比（大きな数字）と、μV・回数・前回の値
+    function renderReport(res, entry, prev) {
+        const rp = res.report;
+        if (!rp) { showRep('筋電なし'); return; }
+        if (rp.main < 0) { showRep('集計できる区間なし'); return; }
+        const body = $('repBody'); body.textContent = '';
+        const g = rp.groups[rp.main];
+        body.appendChild(el('div', 'rep-sub', condText(g.cond) + (g.mode === 'assist' ? '（参考）' : '')));
+        const grid = el('div', 'rep-grid');
+        grid.style.marginTop = '8px';
+        const DIRS = [['dorsal', '背屈ストレッチ'], ['palmar', '掌屈ストレッチ']];
+        const base = (col) => { const b = g.base_uV.find((q) => q.column === col); return b ? b.median : null; };
+        for (const [d, title] of DIRS) {
+            const x = g.dirs[d];
+            if (!x) continue;
+            let tiles = [];
+            const s = x.channels.find((c) => isStretched(c, d)), h = x.channels.find((c) => isShortened(c, d));
+            if (s) tiles.push([s, 'stretch']);
+            if (h) tiles.push([h, 'shorten']);
+            if (!tiles.length) tiles = x.channels.map((c) => [c, null]);   // 屈筋／伸筋の指定がなければ、全チャンネルを出す
+            for (const [ch, side] of tiles) {
+                const tile = el('div', 'rep-tile');
+                const h4 = el('h4', '', `${title}：${ROLE_JA[ch.role] ? ROLE_JA[ch.role] + ' ' : ''}${ch.column}${ch.name ? '（' + ch.name + '）' : ''}`);
+                if (side) h4.appendChild(el('span', 'rep-tag', SIDE_JA[side]));
+                tile.appendChild(h4);
+                const nums = el('div', 'rep-nums');
+                for (const [lab, v] of [['移動中', ch.move_ratio], ['保持', ch.hold_ratio]]) {
+                    const w = el('div', 'rep-num');
+                    w.append(el('span', '', lab), el('b', '', fmtX(v)));
+                    nums.appendChild(w);
+                }
+                tile.appendChild(nums);
+                let sub = `${x.n}回　μV ${fmtUv(ch.move_uV && ch.move_uV.median)} / ${fmtUv(ch.hold_uV && ch.hold_uV.median)}（安静 ${fmtUv(base(ch.column))}）`;
+                const pd = prev && side && prev[d] ? prev[d][side] : null;
+                if (pd && pd.column === ch.column) {
+                    const dt = new Date(prev.start_iso);
+                    sub += `\n前回 ${dt.getMonth() + 1}/${dt.getDate()}　${fmtX(pd.move_ratio)} / ${fmtX(pd.hold_ratio)}`;
+                }
+                const sd = el('div', 'rep-sub', sub); sd.style.whiteSpace = 'pre-line';
+                tile.appendChild(sd);
+                grid.appendChild(tile);
+            }
+        }
+        body.appendChild(grid);
+        if (!recSubject) body.appendChild(el('div', 'rep-sub', '被験者IDなし（経過には出ない）'));
+        // 詳細：すべての条件・向き・チャンネル
+        const det = el('details');
+        det.appendChild(el('summary', '', '詳細'));
+        const wrap = el('div', 'table-wrap'), tb = el('table', 'rep-table');
+        const hr = el('tr');
+        for (const t of ['条件', '向き', '筋', '回数', '移動中 μV', '保持 μV', '安静 μV', '移動中 比', '保持 比', '保持トルク mNm', '到達角度']) hr.appendChild(el('th', '', t));
+        tb.appendChild(hr);
+        rp.groups.forEach((gg, gi) => {
+            for (const [d, title] of DIRS) {
+                const x = gg.dirs[d];
+                if (!x) continue;
+                for (const ch of x.channels) {
+                    const b = gg.base_uV.find((q) => q.column === ch.column);
+                    const tr = el('tr');
+                    const side = isStretched(ch, d) ? '（伸張側）' : isShortened(ch, d) ? '（短縮側）' : '';
+                    const cells = [
+                        `${gi + 1}. ${gg.mode === 'assist' ? 'アシスト' : '単純反復'}`, title.replace('ストレッチ', ''),
+                        `${ch.column}${ROLE_JA[ch.role] ? ' ' + ROLE_JA[ch.role] : ''}${side}`, String(x.n),
+                        fmtUv(ch.move_uV && ch.move_uV.median), fmtUv(ch.hold_uV && ch.hold_uV.median), fmtUv(b && b.median),
+                        fmtX(ch.move_ratio), fmtX(ch.hold_ratio),
+                        x.torque_hold_mNm ? x.torque_hold_mNm.median.toFixed(0) : '—', x.angle_deg ? degText(+x.angle_deg.median.toFixed(1)) : '—',
+                    ];
+                    for (const c of cells) tr.appendChild(el('td', '', c));
+                    tb.appendChild(tr);
+                }
+            }
+        });
+        wrap.appendChild(tb); det.appendChild(wrap);
+        if (rp.groups.length > 1) {
+            const n = el('div', 'rep-sub', rp.groups.map((gg, gi) => `${gi + 1}. ${condText(gg.cond)}`).join('\n'));
+            n.style.whiteSpace = 'pre-line'; det.appendChild(n);
+        }
+        body.appendChild(det);
+    }
+
+    // ================= 経過（被験者ごと） =================
+    // 1 回の記録の結果を、経過の 1 件にする（向きごとに、伸張側・短縮側の筋の値）。
+    // 保存先フォルダでは meta.json の report から毎回作り直す（＝元データはフォルダのファイルだけ）
+    function makeEntry(rp, mainsHz, subject, startIso, key) {
+        const g = rp.groups[rp.main];
+        const base = (col) => { const b = g.base_uV.find((q) => q.column === col); return b ? b.median : null; };
+        const chEntry = (ch) => (ch ? { column: ch.column, name: ch.name || '', role: ch.role || '',
+            move_ratio: ch.move_ratio, hold_ratio: ch.hold_ratio,
+            move_uV: ch.move_uV ? ch.move_uV.median : null, hold_uV: ch.hold_uV ? ch.hold_uV.median : null, base_uV: base(ch.column) } : null);
+        const pick = (d) => {
+            const x = g.dirs[d];
+            if (!x) return null;
+            return { n: x.n, torque_hold_mNm: x.torque_hold_mNm ? x.torque_hold_mNm.median : null, angle_deg: x.angle_deg ? x.angle_deg.median : null,
+                     stretch: chEntry(x.channels.find((c) => isStretched(c, d))), shorten: chEntry(x.channels.find((c) => isShortened(c, d))) };
+        };
+        return { key, subject, start_iso: startIso, start_local: new Date(startIso).toLocaleString(),
+                 mode: g.mode, cond: g.cond, cond_key: g.key, mains_hz: mainsHz,
+                 dorsal: pick('dorsal'), palmar: pick('palmar'), report_version: rp.version };
+    }
+    // 保存した meta.json から経過の 1 件を作る（report が無い記録は null）
+    function entryFromMeta(meta, key) {
+        const rp = meta && meta.report;
+        if (!rp || !Array.isArray(rp.groups) || !(rp.main >= 0) || !rp.groups[rp.main] || typeof meta.start_iso !== 'string') return null;
+        return makeEntry(rp, rp.filter ? rp.filter.mains_hz : null, meta.subject_id || '', meta.start_iso, key);
+    }
+    // 旧形式（ブラウザの中に残した伸張側だけの 1 件）を今の形にそろえる
+    function normEntry(e) {
+        const o = { ...e };
+        for (const d of ['dorsal', 'palmar']) {
+            const x = e[d];
+            if (x && !('stretch' in x)) {
+                o[d] = { n: x.n, torque_hold_mNm: x.torque_hold_mNm, angle_deg: x.angle_deg, shorten: null,
+                         stretch: x.column ? { column: x.column, name: x.name, role: x.role, move_ratio: x.move_ratio, hold_ratio: x.hold_ratio,
+                                               move_uV: x.move_uV, hold_uV: x.hold_uV, base_uV: x.base_uV } : null };
+            }
+        }
+        return o;
+    }
+    const byStart = (p, q) => (p.start_iso < q.start_iso ? -1 : p.start_iso > q.start_iso ? 1 : 0);
+
+    // ---- 保存先フォルダ（File System Access API。PC の Chrome・Edge、Android の Chrome 132 以降） ----
+    // 一度選んだフォルダは IndexedDB に覚えておき、次回は許可だけで使う（PC の Chrome 122 以降は「毎回許可」を選べる）
+    const FS_OK = typeof window.showDirectoryPicker === 'function';
+    let dataDir = null;          // 使える（許可済みの）保存先フォルダ
+    let dataDirPending = null;   // 前回選んだが、まだ許可されていないフォルダ
+    let saving = false;
+    function kvOpen() {
+        return new Promise((res, rej) => {
+            const r = indexedDB.open('wristRehab', 1);
+            r.onupgradeneeded = () => r.result.createObjectStore('kv');
+            r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+        });
+    }
+    async function kvGet(k) {
+        const db = await kvOpen();
+        return new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+    }
+    async function kvSet(k, v) {
+        const db = await kvOpen();
+        return new Promise((res, rej) => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = () => res(); t.onerror = () => rej(t.error); });
+    }
+    // 被験者IDのフォルダ名（ファイル名に使えない文字を除く。「.」だけの名前は使えない）
+    function dirNameOf(subj) { const s = safeId(subj); return /^\.*$/.test(s) ? '_' : s; }
+    function dirShow() {
+        $('dirName').textContent = dataDir ? dataDir.name : dataDirPending ? `${dataDirPending.name}（未許可）` : '未選択（ダウンロード）';
+        $('dirAllow').classList.toggle('hidden', !dataDirPending);
+    }
+    function dirChanged() { metaCache.clear(); dirShow(); fillSubjects(); refreshTrend(); refreshButtons(); }
+    async function dirPick() {
+        try {
+            const h = await window.showDirectoryPicker({ id: 'wristRehabEmg', mode: 'readwrite' });
+            dataDir = h; dataDirPending = null;
+            try { await kvSet('dataDir', h); } catch (_) { /* 覚えられなくても今回は使える */ }
+            elog(`保存先：${h.name}`, 'success');
+        } catch (e) { if (e.name !== 'AbortError') elog('フォルダを選べない: ' + e.message, 'error'); }
+        dirChanged();
+    }
+    async function dirAllow() {
+        if (!dataDirPending) return;
+        try {
+            if ((await dataDirPending.requestPermission({ mode: 'readwrite' })) === 'granted') { dataDir = dataDirPending; dataDirPending = null; }
+        } catch (e) { elog('フォルダを使えない: ' + e.message, 'error'); }
+        dirChanged();
+    }
+    // 記録開始時（ボタンを押した直後）に、保存先がまだ使えるか確かめる。許可が切れていれば頼み直す
+    async function dirEnsure() {
+        if (!FS_OK) return;
+        if (!dataDir && dataDirPending) { await dirAllow(); return; }
+        if (!dataDir) return;
+        try {
+            if ((await dataDir.queryPermission({ mode: 'readwrite' })) === 'granted') return;
+            if ((await dataDir.requestPermission({ mode: 'readwrite' })) === 'granted') return;
+        } catch (_) { /* 下で未許可として扱う */ }
+        dataDirPending = dataDir; dataDir = null;
+        elog('保存先フォルダを使えない（この記録はダウンロードで保存する）', 'error');
+        dirChanged();
+    }
+    async function dirInit() {
+        if (!FS_OK) {                          // フォルダが使えないブラウザ：従来どおり（ダウンロード＋ブラウザの中の経過）
+            $('histExport').classList.remove('hidden'); $('histImport').classList.remove('hidden');
+            fillSubjects(); refreshTrend(); return;
+        }
+        $('dirRow').classList.remove('hidden');
+        try {
+            const h = await kvGet('dataDir');
+            if (h) {
+                if ((await h.queryPermission({ mode: 'readwrite' })) === 'granted') dataDir = h; else dataDirPending = h;
+            }
+        } catch (_) { /* 覚えていない */ }
+        dirChanged();
+    }
+    async function writeFile(dir, name, parts, type) {
+        const fh = await dir.getFileHandle(name, { create: true });
+        const w = await fh.createWritable();
+        try { await w.write(new Blob(parts, { type })); await w.close(); } catch (e) { try { await w.abort(); } catch (_) { /* 無視 */ } throw e; }
+    }
+    // ファイルを保存先フォルダ（被験者IDのフォルダ）に書く。フォルダが無い・書けないときはダウンロードで保存する。
+    // 戻り値は保存先の表示用の文字
+    async function writeOut(files, subj) {
+        if (dataDir) {
+            try {
+                const dir = subj ? await dataDir.getDirectoryHandle(dirNameOf(subj), { create: true }) : dataDir;
+                for (const f of files) await writeFile(dir, f.name, f.parts, f.type);
+                return dataDir.name + (subj ? '/' + dirNameOf(subj) : '');
+            } catch (e) { elog(`フォルダに保存できない（${e.message}）→ ダウンロードで保存する`, 'error'); }
+        }
+        for (const f of files) download(f.name, f.parts, f.type);
+        return 'ダウンロード';
+    }
+    // 被験者のフォルダにある *_meta.json を読み、経過の一覧を作る（読んだ結果は、ファイルが変わるまで覚えておく）
+    const metaCache = new Map();
+    async function folderEntries(subj) {
+        if (!dataDir || !subj) return [];
+        const dn = dirNameOf(subj);
+        let sub;
+        try { sub = await dataDir.getDirectoryHandle(dn); } catch (e) { if (e.name === 'NotFoundError' || e.name === 'TypeError') return []; throw e; }
+        const out = [];
+        for await (const [name, h] of sub.entries()) {
+            if (h.kind !== 'file' || !name.endsWith('_meta.json')) continue;
+            const f = await h.getFile();
+            const ck = dn + '/' + name;
+            let c = metaCache.get(ck);
+            if (!c || c.lm !== f.lastModified || c.size !== f.size) {
+                let entry = null;
+                try { entry = entryFromMeta(JSON.parse(await f.text()), name.replace(/_meta\.json$/, '')); } catch (_) { /* 読めない meta.json は飛ばす */ }
+                c = { lm: f.lastModified, size: f.size, entry };
+                metaCache.set(ck, c);
+            }
+            if (c.entry) out.push(c.entry);
+        }
+        return out.sort(byStart);
+    }
+
+    // ---- ブラウザの中の経過（フォルダが使えないブラウザだけ） ----
+    const HIST_STORE = 'wristRehab.emgReports.v1';
+    const SUBJ_STORE = 'wristRehab.emgSubject.v1';
+    function histLoad() {
+        try { const a = JSON.parse(localStorage.getItem(HIST_STORE)); return Array.isArray(a) ? a : []; } catch (_) { return []; }
+    }
+    function histWrite(a) {
+        try {
+            localStorage.setItem(HIST_STORE, JSON.stringify(a));
+            // ブラウザが容量不足のときに消さないよう、保存の継続を頼む（断られても動作は同じ）
+            if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+            return true;
+        } catch (e) { elog('結果を保存できない: ' + e.message, 'error'); return false; }
+    }
+    function histUpsert(e) {
+        const a = histLoad().filter((x) => x.key !== e.key);
+        a.push(e);
+        a.sort(byStart);
+        histWrite(a);
+        fillSubjects();
+    }
+    // 被験者IDの入力候補（保存先フォルダの中のフォルダ名、またはブラウザの中の経過から）
+    async function fillSubjects() {
+        let names = [];
+        if (FS_OK) {
+            if (dataDir) { try { for await (const [n, h] of dataDir.entries()) if (h.kind === 'directory') names.push(n); } catch (_) { /* 無視 */ } }
+        } else names = [...new Set(histLoad().map((e) => e.subject).filter(Boolean))];
+        const dl = $('emgSubjectList'); dl.textContent = '';
+        for (const s of names.sort()) { const o = document.createElement('option'); o.value = s; dl.appendChild(o); }
+    }
+
+    let trendAll = [], trendSubject = null, trendToken = 0;
+    let trendEntries = [], trendHover = -1, trendGeom = null;
+    // 経過の欄を、入力中の被験者IDで描き直す
+    async function refreshTrend() {
+        const subj = $('emgSubject').value.trim();
+        const tok = ++trendToken;
+        $('trendWho').textContent = subj;
+        let all = [], msg = '';
+        if (!subj) msg = '被験者IDを入力すると表示';
+        else if (FS_OK && !dataDir) msg = '保存先フォルダを選ぶと表示';
+        else {
+            try { all = FS_OK ? await folderEntries(subj) : histLoad().filter((e) => e.subject === subj).map(normEntry); }
+            catch (e) { msg = '経過を読み込めない'; elog('経過の読み込みエラー: ' + e.message, 'error'); }
+            if (!msg && !all.length) msg = 'この被験者の記録なし';
+        }
+        if (tok !== trendToken) return;          // 後から始めた読み込みを優先する
+        trendAll = all; trendSubject = subj;
+        $('trendEmpty').textContent = msg;
+        $('trendEmpty').classList.toggle('hidden', !msg);
+        $('trendBody').classList.toggle('hidden', !!msg);
+        trendEntries = all.filter((e) => e.mode === 'simple');   // グラフは単純反復の回だけ（アシストは一覧のみ）
+        trendHover = -1;
+        if (msg) return;
+        buildTrendTable(all);
+        drawTrend();
+    }
+    let trendTimer = 0;
+    function refreshTrendSoon() { clearTimeout(trendTimer); trendTimer = setTimeout(refreshTrend, 300); }
+    // 経過の段（向き × 伸張側／短縮側）
+    const TREND_PANELS = [
+        ['dorsal', 'stretch', '背屈：屈筋（伸張側）'], ['dorsal', 'shorten', '背屈：伸筋（短縮側）'],
+        ['palmar', 'stretch', '掌屈：伸筋（伸張側）'], ['palmar', 'shorten', '掌屈：屈筋（短縮側）'],
+    ];
+    const sideOf = (e, d, side) => (e[d] && e[d][side]) || null;
+    const fmtDate = (d) => `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+    // 一覧（表）。グラフの値をすべて文字でも読めるようにする
+    function buildTrendTable(all) {
+        const tb = $('trendTable'); tb.textContent = '';
+        // 1 行目：段の名前、2 行目：移動中・保持（値の列を先に、長い「条件」の列を後ろに＝狭い画面でも値が見える）
+        const h1 = el('tr'), h2 = el('tr');
+        const th = (t, rs, cs) => { const c = el('th', '', t); if (rs) c.rowSpan = rs; if (cs) c.colSpan = cs; return c; };
+        h1.appendChild(th('日時', 2));
+        for (const [, , title] of TREND_PANELS) { h1.appendChild(th(title, 0, 2)); h2.append(th('移動中'), th('保持')); }
+        h1.appendChild(th('条件', 2));
+        if (!FS_OK) h1.appendChild(th('', 2));
+        tb.append(h1, h2);
+        for (const e of [...all].reverse()) {
+            const tr = el('tr');
+            const cells = [fmtDate(new Date(e.start_iso))];
+            for (const [d, side] of TREND_PANELS) { const x = sideOf(e, d, side); cells.push(fmtX(x && x.move_ratio), fmtX(x && x.hold_ratio)); }
+            cells.push(condText(e.cond) + (e.mode === 'assist' ? '（参考）' : ''));
+            for (const c of cells) tr.appendChild(el('td', '', c));
+            if (!FS_OK) {                       // ブラウザの中の経過だけ、ここから消せる（フォルダの記録はファイルを消す）
+                const td = el('td'), del = el('button', 'row-del', '×');
+                del.title = '削除';
+                del.onclick = () => {
+                    if (!confirm(`${cells[0]} の結果を経過から削除しますか？（保存したファイルは消えません）`)) return;
+                    histWrite(histLoad().filter((x) => x.key !== e.key)); fillSubjects(); refreshTrend();
+                };
+                td.appendChild(del); tr.appendChild(td);
+            }
+            tb.appendChild(tr);
+        }
+    }
+    // 経過のグラフ：4 段（背屈の伸張側・短縮側、掌屈の伸張側・短縮側）。横軸は日時、縦軸は安静時との比（全段で同じ目盛り）。
+    // 線は 移動中（青）・保持（オレンジ）。条件が最新回と違う回は白抜きの点
+    const TREND_COLORS = { move: '#257de0', hold: '#f47230' };
+    function drawTrend() {
+        const cv = $('trendCanvas');
+        if (!cv || cv.offsetParent === null) return;
+        const W = cv.clientWidth, H = cv.clientHeight, dpr = window.devicePixelRatio || 1;
+        if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
+        if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
+        const g = cv.getContext('2d');
+        g.setTransform(dpr, 0, 0, dpr, 0, 0);
+        g.clearRect(0, 0, W, H);
+        const E = trendEntries;
+        g.font = '12px sans-serif';
+        if (!E.length) { g.fillStyle = '#666'; g.fillText('単純反復の記録なし', 10, 24); trendGeom = null; return; }
+        const NP = TREND_PANELS.length;
+        const L = 46, R = 14, XLAB = 24, PT = 22, GAP = 12;
+        const ph = (H - XLAB - NP * PT - (NP - 1) * GAP) / NP;
+        const ts = E.map((e) => new Date(e.start_iso).getTime());
+        let t0 = Math.min(...ts), t1 = Math.max(...ts);
+        if (t1 - t0 < 1) { t0 -= 86400000; t1 += 86400000; }
+        const padT = (t1 - t0) * 0.06; t0 -= padT; t1 += padT;
+        const xOf = (t) => L + (t - t0) / (t1 - t0) * (W - L - R);
+        const latest = E[E.length - 1].cond_key;
+        let vmax = 1.5;
+        for (const e of E) for (const [d, side] of TREND_PANELS) for (const k of ['move_ratio', 'hold_ratio']) { const x = sideOf(e, d, side); const s = x && x[k]; if (s && s.median > vmax) vmax = s.median; }
+        const steps = [0.25, 0.5, 1, 2, 5, 10, 20, 50];
+        const step = steps.find((s) => vmax * 1.1 / s <= 4) || 50;
+        const ymax = Math.ceil(vmax * 1.1 / step) * step;
+        const xs = ts.map(xOf);
+        TREND_PANELS.forEach(([d, side, title], pi) => {
+            const top = PT + pi * (ph + PT + GAP), bot = top + ph;
+            const yOf = (v) => bot - v / ymax * ph;
+            g.fillStyle = '#333'; g.font = 'bold 12px sans-serif'; g.fillText(title, L, top - 7);
+            g.font = '11px sans-serif';
+            // 目盛りと格子（控えめに）
+            for (let v = 0; v <= ymax + 1e-9; v += step) {
+                const y = yOf(v);
+                g.strokeStyle = '#eef2f6'; g.lineWidth = 1; g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke();
+                g.fillStyle = '#666'; g.textAlign = 'right'; g.fillText(`×${+v.toFixed(2)}`, L - 6, y + 4); g.textAlign = 'left';
+            }
+            // 安静と同じ（×1）の線
+            g.save(); g.setLineDash([4, 3]); g.strokeStyle = '#9aa5b1'; g.beginPath(); g.moveTo(L, yOf(1)); g.lineTo(W - R, yOf(1)); g.stroke(); g.restore();
+            g.strokeStyle = '#c8d0d9'; g.beginPath(); g.moveTo(L, bot); g.lineTo(W - R, bot); g.stroke();
+            if (!E.some((e) => sideOf(e, d, side))) {   // この段の筋の記録が無い（屈筋／伸筋の指定なし、旧形式の経過など）
+                g.fillStyle = '#999'; g.fillText('記録なし', L + 8, top + ph / 2);
+            }
+            // 線と点
+            for (const k of ['move', 'hold']) {
+                const key = k + '_ratio', col = TREND_COLORS[k];
+                g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); let started = false;
+                E.forEach((e, i) => {
+                    const x = sideOf(e, d, side), s = x && x[key];
+                    if (!s) { started = false; return; }
+                    const y = yOf(s.median);
+                    if (started) g.lineTo(xs[i], y); else { g.moveTo(xs[i], y); started = true; }
+                });
+                g.stroke();
+                E.forEach((e, i) => {
+                    const x = sideOf(e, d, side), s = x && x[key];
+                    if (!s) return;
+                    const y = yOf(s.median), same = e.cond_key === latest;
+                    g.beginPath(); g.arc(xs[i], y, 4.5, 0, Math.PI * 2);
+                    g.fillStyle = same ? col : '#fff'; g.fill();
+                    g.lineWidth = 2; g.strokeStyle = same ? '#fff' : col; g.stroke();   // 塗りの点は白い縁で重なりを分ける
+                });
+                g.lineWidth = 1;
+            }
+            if (trendHover >= 0) {   // 十字線（縦の細線）
+                g.strokeStyle = '#616e7c'; g.lineWidth = 1; g.beginPath(); g.moveTo(xs[trendHover] + 0.5, top); g.lineTo(xs[trendHover] + 0.5, bot); g.stroke();
+            }
+        });
+        // 横軸の日付（重ならないよう間引く）
+        g.fillStyle = '#666'; g.font = '11px sans-serif'; g.textAlign = 'center';
+        const spanDays = (t1 - t0) / 86400000;
+        let lastX = -1e9;
+        E.forEach((e, i) => {
+            if (xs[i] - lastX < 56) return;
+            const dt = new Date(ts[i]);
+            const lab = spanDays < 2 ? `${dt.getHours()}:${String(dt.getMinutes()).padStart(2, '0')}` : `${dt.getMonth() + 1}/${dt.getDate()}`;
+            g.fillText(lab, xs[i], H - 7); lastX = xs[i];
+        });
+        g.textAlign = 'left';
+        trendGeom = { xs };
+    }
+    // ツールチップ：その回の日時・条件と、4 段の値（値を先に、太字で）
+    function showTrendTip(i, px, py) {
+        const tip = $('trendTip');
+        if (i < 0) { tip.classList.add('hidden'); return; }
+        const e = trendEntries[i];
+        tip.textContent = '';
+        tip.appendChild(el('div', '', fmtDate(new Date(e.start_iso))));
+        for (const [d, side, title] of TREND_PANELS) {
+            const row = el('div'), x = sideOf(e, d, side);
+            row.append(title + '　');
+            for (const [k, lab] of [['move', '移動中'], ['hold', '保持']]) {
+                const key = el('span', 'k'); key.style.borderColor = TREND_COLORS[k];
+                row.append(key, el('b', '', fmtX(x && x[k + '_ratio'])), ` ${lab}　`);
+            }
+            tip.appendChild(row);
+        }
+        const c = el('div', '', condText(e.cond)); c.style.color = '#666'; tip.appendChild(c);
+        tip.classList.remove('hidden');
+        const wrap = tip.parentElement.getBoundingClientRect();
+        let left = px + 14; if (left + tip.offsetWidth > wrap.width) left = Math.max(0, px - tip.offsetWidth - 14);
+        let top = Math.max(0, py - 10); if (top + tip.offsetHeight > wrap.height) top = Math.max(0, wrap.height - tip.offsetHeight);
+        tip.style.left = `${left}px`; tip.style.top = `${top}px`;
+    }
+    function trendPick(px) {
+        if (!trendGeom || !trendGeom.xs.length) return -1;
+        let best = 0;
+        trendGeom.xs.forEach((x, i) => { if (Math.abs(x - px) < Math.abs(trendGeom.xs[best] - px)) best = i; });
+        return best;
+    }
+    (function trendEvents() {
+        const cv = $('trendCanvas');
+        cv.addEventListener('pointermove', (ev) => {
+            const r = cv.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top;
+            const i = trendPick(px);
+            if (i !== trendHover) { trendHover = i; drawTrend(); }
+            showTrendTip(i, px, py);
+        });
+        cv.addEventListener('pointerleave', () => { trendHover = -1; drawTrend(); showTrendTip(-1); });
+        // キーボードでも左右で回を選べる
+        cv.addEventListener('keydown', (ev) => {
+            if (!trendEntries.length || (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight')) return;
+            trendHover = trendHover < 0 ? trendEntries.length - 1 : Math.max(0, Math.min(trendEntries.length - 1, trendHover + (ev.key === 'ArrowRight' ? 1 : -1)));
+            drawTrend(); if (trendGeom) showTrendTip(trendHover, trendGeom.xs[trendHover], 30);
+            ev.preventDefault();
+        });
+        cv.addEventListener('blur', () => { trendHover = -1; drawTrend(); showTrendTip(-1); });
+        window.addEventListener('resize', () => drawTrend());
+    })();
+    // CSV（表計算ソフト用）：保存先フォルダでは表示中の被験者の経過を、その被験者のフォルダに書く。
+    // フォルダが使えないブラウザでは、ブラウザの中の全員分をダウンロード
+    async function histCsv() {
+        const q = (v) => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+        const list = FS_OK ? trendAll : histLoad().map(normEntry);
+        if (!list.length) { elog('書き出す経過がない', 'error'); return; }
+        const head = ['subject', 'start', 'mode', 'condition'];
+        const sideCols = ['column', 'name', 'move_ratio', 'hold_ratio', 'move_uV', 'hold_uV', 'base_uV'];
+        for (const d of ['dorsal', 'palmar']) {
+            head.push(`${d}_n`, `${d}_torque_hold_mNm`, `${d}_angle_deg`);
+            for (const side of ['stretch', 'shorten']) for (const c of sideCols) head.push(`${d}_${side}_${c}`);
+        }
+        head.push('mains_hz', 'key');
+        const num = (v) => { if (v && typeof v === 'object') v = v.median; return typeof v === 'number' ? +v.toFixed(4) : v; };
+        const lines = [head.join(',')];
+        for (const e of list) {
+            const row = [e.subject, e.start_local || e.start_iso, e.mode, condText(e.cond)];
+            for (const d of ['dorsal', 'palmar']) {
+                const x = e[d] || {};
+                row.push(num(x.n), num(x.torque_hold_mNm), num(x.angle_deg));
+                for (const side of ['stretch', 'shorten']) { const y = x[side] || {}; for (const c of sideCols) row.push(num(y[c])); }
+            }
+            row.push(e.mains_hz, e.key);
+            lines.push(row.map(q).join(','));
+        }
+        const subj = FS_OK ? trendSubject : '';
+        const name = `emg_trend_${subj ? dirNameOf(subj) + '_' : ''}${stamp(new Date())}.csv`;
+        const where = await writeOut([{ name, parts: ['﻿' + lines.join('\n') + '\n'], type: 'text/csv' }], subj);   // BOM 付き＝Excel で文字化けしない
+        elog(`経過の CSV を保存（${where}）：${name}`, 'success');
+    }
+    // 書き出し（JSON）・読み込み：フォルダが使えないブラウザだけ（ブラウザの中の経過を他の端末へ移す）
+    function histExport() {
+        const a = histLoad();
+        download(`emg_reports_${stamp(new Date())}.json`, [JSON.stringify({ app: 'wrist_rehab_dualmode', version: 2, exported_at: new Date().toISOString(), entries: a }, null, 1)], 'application/json');
+        elog(`経過を書き出した（${a.length} 件）`, 'success');
+    }
+    async function histImport(file) {
+        try {
+            const j = JSON.parse(await file.text());
+            const list = Array.isArray(j) ? j : j.entries;
+            if (!Array.isArray(list)) throw new Error('形式が違う');
+            const a = histLoad(), keys = new Set(a.map((x) => x.key));
+            let added = 0;
+            for (const e of list) {
+                if (!e || typeof e.key !== 'string' || typeof e.subject !== 'string' || typeof e.start_iso !== 'string' || keys.has(e.key)) continue;
+                a.push(e); keys.add(e.key); added++;
+            }
+            a.sort(byStart);
+            histWrite(a); fillSubjects(); refreshTrend();
+            elog(`経過を読み込んだ（追加 ${added} 件）`, 'success');
+        } catch (e) { elog('読み込めない: ' + e.message, 'error'); }
     }
 
     // ================= 保存 =================
@@ -1520,10 +2917,21 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
         a.download = name; document.body.appendChild(a); a.click();
         setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
     }
-    // 4 つのファイル（emg_sync_test.html と同じ名前の付け方・列。デバイスの CSV には mode 列がある）を保存する
-    function save() {
-        const base = `emgsync_${stamp(recStartDate)}`;
-        const files = [];
+    // ファイル名に使えない文字を除いた被験者ID
+    function safeId(s) { return s.replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40); }
+    // この記録のファイル名の頭（emgsync_YYYYMMDD_HHMMSS、被験者IDがあれば _ID を付ける）
+    function recBase() { return `emgsync_${stamp(recStartDate)}` + (recSubject ? `_${safeId(recSubject)}` : ''); }
+    // 4 つのファイル（emg_sync_test.html と同じ名前の付け方・列。デバイスの CSV には mode 列がある）を保存する。
+    // 動画を撮っていれば、動画（_video.mp4 か .webm）とコマごとの時刻（_video_frames.csv）も保存する
+    async function save() {
+        if (saving) return;
+        saving = true; refreshButtons();
+        try { await saveFiles(); } finally { saving = false; refreshButtons(); }
+    }
+    async function saveFiles() {
+        const base = recBase();
+        const out = [];
+        const put = (name, parts, type) => out.push({ name, parts, type });
         if (btUsed && rec && rec.count > 0) {
             const n = rec.n, chCols = chList.map((i) => 'A' + (i + 1));
             const parts = [`sample_index,seq,I1,I2,O1,O2,resync,${chCols.join(',')},arrival_ms\n`];
@@ -1537,7 +2945,7 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
                 if (lines.length >= 20000) { parts.push(lines.join('\n') + '\n'); lines = []; }
             }
             if (lines.length) parts.push(lines.join('\n') + '\n');
-            download(`${base}_bitalino.csv`, parts, 'text/csv'); files.push(`${base}_bitalino.csv`);
+            put(`${base}_bitalino.csv`, parts, 'text/csv');
         }
         if (devUsed && devRows.length > 0) {
             const bl = devBaseline();
@@ -1546,14 +2954,40 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
                 r.pcMs.toFixed(2), r.seq, r.tMs, r.mode, r.cycle, r.phase, (r.pos / POS_SCALE).toFixed(2), (r.speed / SPEED_SCALE).toFixed(1),
                 r.torque, r.current, r.prevNotifyMs, (r.d - bl(r)).toFixed(2),
             ].join(','));
-            download(`${base}_device.csv`, [head, lines.join('\n') + '\n'], 'text/csv'); files.push(`${base}_device.csv`);
+            put(`${base}_device.csv`, [head, lines.join('\n') + '\n'], 'text/csv');
         }
         if (devUsed && devRtc.length > 0) {
             const head = 'pc_ms,ok,millis,micros,rtc,rtc_hundredth,read_us\n';
             const z = (x) => String(x).padStart(2, '0');
             const lines = devRtc.map((r) => [r.pcMs.toFixed(2), r.ok, r.ms, r.us,
                 `${r.year}-${z(r.month)}-${z(r.day)} ${z(r.hour)}:${z(r.minute)}:${z(r.second)}.${z(r.hundredth)}`, r.hundredth, r.readUs].join(','));
-            download(`${base}_rtc.csv`, [head, lines.join('\n') + '\n'], 'text/csv'); files.push(`${base}_rtc.csv`);
+            put(`${base}_rtc.csv`, [head, lines.join('\n') + '\n'], 'text/csv');
+        }
+        let videoMeta = null;
+        if (camUsed && camChunks.length > 0) {
+            const ext = camMimeUsed.startsWith('video/mp4') ? 'mp4' : 'webm';
+            put(`${base}_video.${ext}`, camChunks, camMimeUsed.split(';')[0]);
+            const head = 'frame,callback_ms,capture_ms,display_ms,media_time_s,width,height\n';
+            const lines = camFrames.map((f) => [f.frame, f.cb.toFixed(2), f.cap === null ? '' : f.cap.toFixed(2), f.disp.toFixed(2),
+                                                 f.media.toFixed(4), f.w, f.h].join(','));
+            put(`${base}_video_frames.csv`, [head, lines.join('\n') + '\n'], 'text/csv');
+            videoMeta = {
+                file: `${base}_video.${ext}`, frames_file: `${base}_video_frames.csv`, mime: camMimeUsed, label: camLabel,
+                settings: camSettings, bits_per_second: CAM_BITRATE,
+                recorder_start_call_ms: camStartCallMs, recorder_start_ms: camStartMs, recorder_stop_ms: camStopMs,
+                frames_logged: camFrames.length, offset_ms: camOffsetMs(),
+                offset_basis: camFrames.some((f) => f.cap !== null) ? 'capture_time' : 'display_time',
+                note: 'offset_ms ＝ 記録開始後に最初に画面へ届いたコマの撮影時刻（記録開始からの ms）。共通の時刻 ≒ 動画の中の時刻 + offset_ms。' +
+                      '1〜数コマ（数十〜100ms）の誤差の見込み（要実機確認）。frames ファイルはプレビューに届いたコマの時刻で、' +
+                      '他の画面に移っている間などは抜けることがある（動画そのものは途切れない）',
+                columns: {
+                    frame: 'プレビューに表示されたコマの通し番号（presentedFrames）',
+                    callback_ms: 'ページがそのコマを受け取った時刻（記録開始からの ms）',
+                    capture_ms: 'カメラがそのコマを撮った時刻（記録開始からの ms。ブラウザが出さない場合は空）',
+                    display_ms: 'そのコマが画面に出る予定の時刻（記録開始からの ms）',
+                    media_time_s: 'プレビューの中の時刻 [s]（動画ファイルの時刻とは別）',
+                },
+            };
         }
         const ds = btUsed ? btDelayStats() : null;
         const meta = {
@@ -1562,11 +2996,13 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
             start_iso: recStartDate.toISOString(),
             start_epoch_ms: performance.timeOrigin + recStartPc,
             duration_s: recStopRel / 1000,
+            subject_id: recSubject,
             time_base: 'bitalino.csv の arrival_ms と device.csv の pc_ms は、同じ 0（記録開始時の PC の時計 performance.now）からの ms。start_epoch_ms はその 0 に当たる PC の時刻',
             user_agent: navigator.userAgent,
+            screen: { width: window.screen.width, height: window.screen.height, dpr: window.devicePixelRatio || 1, touch: IS_TOUCH },
             bitalino: btUsed ? {
                 file: `${base}_bitalino.csv`, version: btVersionStr, sampling_hz: RATE,
-                channels: chList.map((i, c) => ({ column: 'A' + (i + 1), name: chNames[c] || '', adc_bits: c >= 4 ? 6 : 10 })),
+                channels: chList.map((i, c) => ({ column: 'A' + (i + 1), name: chNames[c] || '', role: chRoles[c] || '', adc_bits: c >= 4 ? 6 : 10 })),
                 frame_bytes: frameLen(chList.length),
                 frames: parser.frames, lost_estimated: parser.lost, sync_losses: parser.syncLoss, skipped_bytes: parser.skipped,
                 chunks: rec.chunkT.length,
@@ -1599,15 +3035,37 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
                 },
             } : null,
             page_perf: { stall_max_ms: stallMax, note: 'ページの処理が止まった最大時間（50ms ごとのタイマーの遅れ）。タブが裏に回ると大きくなる' },
+            video: videoMeta,
+            // 記録停止時にページで計算した筋緊張の指標（eval/EmgSyncTest/emgsync_analyze.py の _report.json と同じ計算）
+            report: lastAnalysis ? {
+                ...lastAnalysis.report, channels: lastAnalysis.channels, filter: lastAnalysis.filter,
+                alignment: lastAnalysis.alignment, notes: lastAnalysis.notes, elapsed_ms: lastAnalysis.elapsed_ms,
+            } : null,
         };
-        download(`${base}_meta.json`, [JSON.stringify(meta, null, 2)], 'application/json'); files.push(`${base}_meta.json`);
+        put(`${base}_meta.json`, [JSON.stringify(meta, null, 2)], 'application/json');   // meta.json は最後に書く（経過はこれを読む）
+        const where = await writeOut(out, recSubject);
         unsaved = false;
-        elog(`保存：${files.join('、')}`, 'success');
+        elog(`保存（${where}）：${out.map((f) => f.name).join('、')}`, 'success');
+        if (dataDir && recSubject) { fillSubjects(); refreshTrend(); }   // 保存したファイルが経過になる
     }
 
     // ================= 初期化 =================
-    if (!EMG_ENABLED) return;                 // スマホ・タブレットなど：筋電測定のボタンは出さない（従来どおりの画面）
+    if (!EMG_ENABLED) return;                 // iPhone・iPad など Web Serial のない端末：筋電測定のボタンは出さない（従来どおりの画面）
     $('emgGroup').classList.remove('hidden');
+    // 被験者ID（前回の入力を出しておく）・経過
+    try { $('emgSubject').value = localStorage.getItem(SUBJ_STORE) || ''; } catch (_) { /* 無視 */ }
+    $('emgSubject').addEventListener('input', refreshTrendSoon);
+    $('dirPick').onclick = dirPick;
+    $('dirAllow').onclick = dirAllow;
+    dirInit();                                // 保存先フォルダ（前回のフォルダを思い出す）→ 被験者の候補・経過
+    $('histExport').onclick = histExport;
+    $('histCsv').onclick = histCsv;
+    $('histImport').onclick = () => $('histFile').click();
+    $('histFile').onchange = (e) => { const f = e.target.files[0]; if (f) histImport(f); e.target.value = ''; };
+    // カメラ
+    $('camToggle').onclick = () => (camStream ? camOff() : camOn());
+    $('camSelect').onchange = async () => { if (camStream && !recording) { camOff(); await camOn(); } };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('camToggle').disabled = true; }
     $('emgBtConnect').onclick = () => btConnect().catch((e) => elog('BITalino 接続エラー: ' + e.message, 'error'));
     $('emgBtDisconnect').onclick = btDisconnect;
     navigator.serial.addEventListener('disconnect', (e) => {
