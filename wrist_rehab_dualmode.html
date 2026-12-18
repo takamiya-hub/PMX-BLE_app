@@ -236,6 +236,7 @@
         .rep-num b { display: block; font-size: 1.9em; line-height: 1.1; color: #1f2933; font-variant-numeric: tabular-nums; }
         .rep-num span { font-size: 0.8em; color: #666; }
         .rep-sub { font-size: 0.8em; color: #666; margin-top: 8px; line-height: 1.5; }
+        .demo-banner { position: sticky; top: 0; z-index: 50; background: #fff3cd; border: 1px solid #d9a400; color: #5c4300; text-align: center; font-weight: bold; padding: 6px 10px; border-radius: 6px; margin-bottom: 12px; }
         .rep-tag { display: inline-block; font-size: 0.75em; color: #666; border: 1px solid #ccc; border-radius: 4px; padding: 0 5px; margin-left: 6px; font-weight: normal; }
         .table-wrap { overflow-x: auto; margin-top: 8px; }
         .rep-table { border-collapse: collapse; font-size: 0.8em; width: 100%; font-variant-numeric: tabular-nums; }
@@ -1643,6 +1644,15 @@ const EMGAN = (function () {
     //   端末の種類を UA で分けない（カメラは一覧の名前から前面・背面を判断する）
     const EMG_ENABLED = !!navigator.serial;
     const IS_TOUCH = navigator.maxTouchPoints > 0;   // 指で操作する端末（カメラの許可前の選択肢に使う）
+    // デモ表示（ダミーデータ）：URL に ?demo を付けて開いたときだけ。数週間ぶんの記録の見た目を確かめる・報告用に画面を撮るためのもの。
+    // ?demo=週数,1日の回数（例 ?demo=8,3。省略は 8 週・1 日 2 回）。ページの中で作るだけで、ファイルには書かない（記録・保存・削除・CSV は使えない）
+    const DEMO = (() => {
+        const q = new URLSearchParams(location.search);
+        if (!q.has('demo')) return null;
+        const [w, n] = (q.get('demo') || '').split(/[,，]/).map((s) => parseInt(s, 10));
+        const lim = (v, lo, hi, d) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+        return { weeks: lim(w, 1, 52, 8), perDay: lim(n, 1, 6, 2), entries: [] };
+    })();
 
     const RATE = 1000;                  // BITalino のサンプリング周波数（EMG は事実上 1000Hz のみ。設計検討 §1.3）
     let viewOn = false;                 // 筋電測定の画面を開いているか
@@ -1987,7 +1997,7 @@ const EMGAN = (function () {
         $('emgSection').classList.toggle('hidden', !on);
         document.body.classList.toggle('emg-view', on);   // 広い画面では筋電測定の画面だけ横幅を広げる
         // カメラは画面を移っても止めない（条件を変えて戻るたびに入れ直さなくてよいように）。止めるのは OFF ボタン
-        if (on) { if (!camStream) camFill(); refreshTrend(); showScreen(recording ? 'rec' : emgScreen); }   // 記録中なら記録中の画面、そうでなければ前に見ていた画面
+        if (on) { if (!camStream && !DEMO) camFill(); refreshTrend(); showScreen(recording ? 'rec' : emgScreen); }   // 記録中なら記録中の画面、そうでなければ前に見ていた画面
         else if (previewing) pvStop();                    // 他の画面に移ったら信号の確認はやめる（記録は続ける）
         refreshNow();
         devSync();
@@ -2195,7 +2205,7 @@ const EMGAN = (function () {
     }
     // 準備の画面の「記録開始」：記録中の画面に移って記録を始める（始められなければ準備に戻る）
     async function goRec() {
-        if (recording || saving) return;
+        if (recording || saving || DEMO) return;
         showNeed('');
         const need = needText();
         if (need) { showNeed(need); return; }
@@ -2263,6 +2273,9 @@ const EMGAN = (function () {
         $('camToggle').disabled = recording || camBusy || (!camStream && !$('camSelect').value);
         $('camToggle').textContent = camStream ? 'OFF' : 'ON';
         $('emgRecBadge').classList.toggle('hidden', !recording);
+        // デモ表示：記録・保存・削除・CSV・機器の接続は使わせない（ダミーデータをファイルに書かない）
+        if (DEMO) for (const id of ['emgBtConnect', 'emgStart', 'emgAgain', 'emgSave', 'emgDelete', 'pvToggle', 'camToggle', 'camSelect',
+                                    'dirPick', 'dirAllow', 'emgSubject', 'histCsv']) $(id).disabled = true;
     }
 
     // ================= 経過時間の表示（1 秒ごと） =================
@@ -3214,7 +3227,8 @@ const EMGAN = (function () {
         const tok = ++trendToken;
         $('trendWho').textContent = subj;
         let all = [], msg = '';
-        if (!subj) msg = '被験者IDを入力すると表示';
+        if (DEMO) all = DEMO.entries;            // デモ表示：ダミーデータだけ（フォルダは読まない）
+        else if (!subj) msg = '被験者IDを入力すると表示';
         else if (FS_OK && !dataDir) msg = '保存先フォルダを選ぶと表示';
         else {
             try { all = FS_OK ? await folderEntries(subj) : histLoad().filter((e) => e.subject === subj).map(normEntry).filter(Boolean); }
@@ -3492,6 +3506,7 @@ const EMGAN = (function () {
         histMsgTimer = setTimeout(() => { m.textContent = ''; }, 6000);
     }
     async function histCsv() {
+        if (DEMO) return;                        // デモ表示のダミーデータは書き出さない
         const b = $('histCsv');
         if (b.disabled) return;
         b.disabled = true; histNote('保存中…');
@@ -3567,6 +3582,7 @@ const EMGAN = (function () {
     // 4 つのファイル（emg_sync_test.html と同じ名前の付け方・列。デバイスの CSV には mode 列がある）を保存する。
     // 動画を撮っていれば、動画（_video.mp4 か .webm）とコマごとの時刻（_video_frames.csv）も保存する
     async function save() {
+        if (DEMO) return;
         if (saving) return;
         saving = true; refreshButtons();
         $('saveState').classList.remove('err'); $('saveState').textContent = '保存中…';
@@ -3712,7 +3728,7 @@ const EMGAN = (function () {
     // 電極が外れた回・試しに録った回を経過に残さないため。消せるのは次の記録を始めるまで
     async function deleteLast() {
         const ls = lastSaved;
-        if (!ls || recording || saving) return;
+        if (!ls || recording || saving || DEMO) return;
         if (!confirm(`この記録（${ls.base}）のファイル ${ls.names.length} 個を、保存先フォルダから削除します。元に戻せません。よろしいですか？`)) return;
         saving = true; refreshButtons();
         let n = 0;
@@ -3733,8 +3749,110 @@ const EMGAN = (function () {
         fillSubjects(); refreshTrend();
     }
 
+    // ================= デモ表示のダミーデータ =================
+    // 傾向なし：筋ごと・区間ごとの基準の値に、日ごとのばらつき（約 12%）と回ごとのばらつき（約 8%）を掛けるだけ。
+    // 乱数の種は固定なので、同じ URL なら毎回同じ絵になる（報告用の画面を撮り直せる）
+    function demoData(opt) {
+        let seed = 20261218;
+        const rnd = () => { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+        const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
+        const vary = (sd) => Math.exp(sd * gauss());
+        const r3 = (v) => Math.round(v * 1000) / 1000;
+        const CH = [{ column: 'A1', name: '橈側手根屈筋', role: 'flex', p95: 2.6 }, { column: 'A2', name: '橈側手根伸筋', role: 'ext', p95: 1.5 }];
+        // 条件：主に使う条件 A と、ときどき使う条件 B（区間の基準の値 [µV]：掌屈 行き・端・戻り・中心、背屈 行き・端・戻り・中心）
+        const CONDS = [
+            { cond: { mode: 'simple', offsetAngle: 0, t1_s: 3, a1_deg: -60, t2_s: 3, a2_deg: 40, palmarPower: 60, dorsalPower: 60 },
+              base: [[8.5, 11.2, 4.3, 3.4, 3.4, 3.4, 3.5, 3.4], [8.9, 6.5, 6.5, 6.5, 5.9, 5.6, 5.2, 5.6]] },
+            { cond: { mode: 'simple', offsetAngle: 0, t1_s: 4, a1_deg: -70, t2_s: 4, a2_deg: 50, palmarPower: 80, dorsalPower: 80 },
+              base: [[10.2, 13.5, 4.8, 3.6, 3.8, 4.1, 3.7, 3.5], [10.4, 7.6, 7.2, 6.9, 7.1, 6.6, 5.8, 6.0]] },
+        ];
+        const SEC = EMGAN.SECTIONS;
+        const durOf = (c, j) => (SEC[j][4] === 'move' ? (SEC[j][2] === 'palmar' ? c.t1_s : c.t2_s) : EMGAN.C.HOLD_S);
+        // 1 回ぶんの結果（レポートと同じ形の group）。wave は最後の回だけ作る
+        function group(ci, dayF, withWave) {
+            const { cond, base } = CONDS[ci], sesF = dayF.map((f) => f * vary(0.08));
+            const lv = base.map((b, k) => b.map((v) => v * sesF[k] * vary(0.06)));
+            const durs = SEC.map((_, j) => durOf(cond, j)), T = durs.reduce((a, b) => a + b, 0);
+            const sections = SEC.map(([id, label, direction, , kind], j) => ({ id, label, direction, kind, dur_s: durs[j],
+                ch: CH.map((c, k) => ({ column: c.column, mean_uV: r3(lv[k][j]), n: 8 })) }));
+            const session = CH.map((c, k) => {
+                const m = lv[k].reduce((a, v, j) => a + v * durs[j], 0) / T;
+                return { column: c.column, name: c.name, role: c.role, mean_uV: r3(m), p95_uV: r3(m * c.p95 * vary(0.05)), n_samples: Math.round(T * 8000) };
+            });
+            const g = { key: EMGAN.condKey(cond), cond, mode: 'simple', n_cycles: 7 + Math.floor(rnd() * 3), sections,
+                        torque_hold_mNm: { palmar: r3(20 * cond.palmarPower * 0.9 * vary(0.05)), dorsal: r3(20 * cond.dorsalPower * 0.6 * vary(0.05)) },
+                        angle_deg: { palmar: r3(cond.a1_deg * 0.97), dorsal: r3(cond.a2_deg * 0.98) }, cycles: [], session, wave: null };
+            if (withWave) g.wave = wave(cond, durs, lv);
+            return g;
+        }
+        // 1 往復の平均波形：角度は 5 次多項式の軌跡。包絡線は区間の値を滑らかにつなぎ、「行き」は終わりに向けて大きくする
+        function wave(cond, durs, lv) {
+            const B = EMGAN.C.BIN_S, secs = [], ang = [], lvl = CH.map(() => []), shape = [];
+            let t0 = 0;
+            durs.forEach((d, j) => {
+                // 区間の並び（ステップごと）：0 行き・1 端で保持・2 戻り・3 中心で保持
+                const n = Math.round(d / B), q = j % 4, end = SEC[j][2] === 'palmar' ? cond.a1_deg * 0.97 : cond.a2_deg * 0.98;
+                secs.push({ id: SEC[j][0], n_bins: n, start_s: r3(t0) }); t0 += n * B;
+                const isOut = q === 0;
+                for (let b = 0; b < n; b++) {
+                    const u = (b + 0.5) / n, s5 = 10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5;
+                    ang.push(r3(q === 0 ? end * s5 : q === 1 ? end : q === 2 ? end * (1 - s5) : 0));
+                    shape.push(isOut ? 0.7 + 0.6 * u : 1);
+                    CH.forEach((_, k) => lvl[k].push(lv[k][j]));
+                }
+            });
+            const N = ang.length, SM = 6;
+            const ch = CH.map((c, k) => {
+                const raw = lvl[k].map((v, b) => v * shape[b] * (1 + 0.05 * gauss()));
+                const mean = raw.map((_, b) => { let s = 0; for (let d = -SM; d <= SM; d++) s += raw[(b + d + N) % N]; return s / (2 * SM + 1); });
+                return { column: c.column, mean_uV: mean.map(r3), p25_uV: mean.map((v) => r3(v * (0.78 + 0.03 * gauss()))), p75_uV: mean.map((v) => r3(v * (1.25 + 0.04 * gauss()))) };
+            });
+            return { bin_s: B, n_bins: N, sections: secs, angle_deg: ang, ch };
+        }
+        // 予定：週 3 日（月・水・金）＋今日。1 日に opt.perDay 回（条件 A）、隔週の金曜は条件 B も 1 回
+        const today = new Date(); today.setHours(0, 0, 0, 0);
+        const days = [];
+        for (let i = opt.weeks * 7 - 1; i >= 1; i--) {
+            const d = new Date(today); d.setDate(d.getDate() - i);
+            if ([1, 3, 5].includes(d.getDay())) days.push(d);
+        }
+        days.push(today);
+        const entries = [];
+        let last = null;
+        days.forEach((d, di) => {
+            const dayF = CH.map(() => vary(0.12));
+            const plan = Array(opt.perDay).fill(0);
+            if (d.getDay() === 5 && Math.floor(di / 3) % 2 === 0) plan.push(1);
+            plan.forEach((ci, si) => {
+                const st = new Date(d); st.setHours(10, 0, 0, 0); st.setMinutes(si * 40 + Math.floor(rnd() * 10));
+                const isLast = di === days.length - 1 && si === plan.length - 1;
+                const rp = { version: 3, main: 0, groups: [group(ci, dayF, isLast)] };
+                const e = makeEntry(rp, 50, 'DEMO', st.toISOString(), `emgsync_${stamp(st)}_DEMO`);
+                entries.push(e);
+                if (isLast) last = { rp, entry: e };
+            });
+        });
+        return { entries, last };
+    }
+    // デモ表示を始める：目立つ帯を出し、筋電測定の「結果」の画面（最後の回の結果＋これまでの推移）を開く
+    function demoStart() {
+        const d = demoData(DEMO);
+        DEMO.entries = d.entries;
+        const bar = el('div', 'demo-banner', `ダミーデータ（デモ表示）　${DEMO.weeks} 週・1 日 ${DEMO.perDay} 回・傾向なし　— 記録・保存はできません`);
+        document.body.prepend(bar);
+        recSubject = 'DEMO'; recStartDate = new Date(d.last.entry.start_iso);
+        $('emgSubject').value = 'DEMO';
+        trendFocus = d.last.entry.cond_key;
+        $('modeEmg').checked = true;              // 読み込み後の onModeChange で筋電測定の画面になる
+        emgScreen = 'report';
+        $('repCard').classList.remove('hidden');
+        $('repWhen').textContent = recStartDate.toLocaleString();
+        const prev = d.entries.filter((x) => x.cond_key === d.last.entry.cond_key && x.start_iso < d.last.entry.start_iso).pop() || null;
+        renderReport({ report: d.last.rp, filter: { mains_hz: 50 } }, d.last.entry, prev);
+    }
+
     // ================= 初期化 =================
-    if (!EMG_ENABLED) return;                 // iPhone・iPad など Web Serial のない端末：筋電測定のボタンは出さない（従来どおりの画面）
+    if (!EMG_ENABLED) return;                // iPhone・iPad など Web Serial のない端末：筋電測定のボタンは出さない（従来どおりの画面）
     $('emgGroup').classList.remove('hidden');
     showScreen('setup');                      // 筋電測定の画面は「準備」から
     // 被験者ID（前回の入力を出しておく）・経過
@@ -3742,7 +3860,8 @@ const EMGAN = (function () {
     $('emgSubject').addEventListener('input', refreshTrendSoon);
     $('dirPick').onclick = dirPick;
     $('dirAllow').onclick = dirAllow;
-    dirInit();                                // 保存先フォルダ（前回のフォルダを思い出す）→ 被験者の候補・経過
+    if (DEMO) demoStart();                    // デモ表示：保存先フォルダは読まず、ダミーデータの結果を出す
+    else dirInit();                           // 保存先フォルダ（前回のフォルダを思い出す）→ 被験者の候補・経過
     $('histExport').onclick = histExport;
     $('histCsv').onclick = histCsv;
     $('histImport').onclick = () => $('histFile').click();
