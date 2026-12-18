@@ -619,6 +619,437 @@
         })();
     </script>
     <script>
+    // =================================================================
+    //  デモ表示の模擬機器（URL に ?demo を付けて開いたときだけ動く。それ以外では何もしない）
+    //  本物の Bluetooth（デバイス）・シリアル（BITalino）・カメラの入口を、ページの中で動く模擬の機器に置き換える。
+    //  → デモのページから実機につないだり動かしたりすることはない。画面と計算は本番と同じものが動く。
+    //   - デバイス：PMX_DualMode_BLE.ino の動き（単純反復の往路・復路、中立化、アシストの S0〜S4、停止）と
+    //     送り返し（D/M/E/R。ファーム冒頭の表と同じ並び）をまねる。アシストの随意運動は決まった台本
+    //     （掌屈・背屈を交互に約 18〜26° 動かして止める）。トルクは伸ばすほど大きく、端で「強度 × 0.9（掌屈）／0.6（背屈）」
+    //   - BITalino：1000Hz・CRC4 付きのフレーム。筋電は区間ごとの大きさ（デモの推移〔ダミーデータ〕の条件 A と同じ基準の値）の乱数
+    //   - カメラ：手首の角度に合わせて手の絵が動く映像
+    //  時計：デバイスは PC より約 300ppm 遅れる（R4 の内蔵発振器。実測 +276〜439ppm）、BITalino はほぼ正確（約 4ppm）、RTC は PC の時計
+    // =================================================================
+    (() => {
+        if (!new URLSearchParams(location.search).has('demo')) return;
+        const SERVICE_UUID = '0979fbb4-70ed-4dd5-af21-51a7067f25ea';
+        const CHAR_UUID    = '02ea9c24-b4b3-42de-88e7-0e418eb8b889';
+        const NOTIFY_UUID  = 'd9752475-1c94-488e-a0be-5cb5528b3384';
+        // ファームの定数（PMX_DualMode_BLE.ino と同じ値）
+        const POS_SCALE = 100, TIME_SCALE = 100, MAX_TORQUE_MNM = 2000, INIT_SPEED = 100, HOLD_MS = 1000;
+        const MIN_MOVE_MS = 200, MOVE_BUFFER_MS = 300, LOOP_MS = 20;
+        const ANGLE_MIN = -90 * POS_SCALE, ANGLE_MAX = 70 * POS_SCALE;
+        const COMMIT_UNITS = 10 * POS_SCALE, V_STOP = 20, T_STILL_MS = 2000, V_PASSIVE = 100, T_HOLD_MS = 1000;
+        const KT = 1.436;                  // 推定トルク[mNm] ≒ 1.436 × 電流[mA]（トルク校正で実測）
+        const DEV_PPM = 300, BT_PPM = 4;   // 時計のずれ
+        const T0 = performance.now();
+        const devMs = (t) => 100000 + Math.floor((t - T0) / (1 + DEV_PPM * 1e-6));   // デバイスの millis()
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+        // 乱数（種を固定）
+        let seed = 20261219, spare = null;
+        const rnd = () => { seed = (seed + 0x6D2B79F5) >>> 0; let x = seed; x = Math.imul(x ^ (x >>> 15), x | 1); x ^= x + Math.imul(x ^ (x >>> 7), x | 61); return ((x ^ (x >>> 14)) >>> 0) / 4294967296; };
+        const gauss = () => {
+            if (spare !== null) { const s = spare; spare = null; return s; }
+            const r = Math.sqrt(-2 * Math.log(1 - rnd())), a = 2 * Math.PI * rnd();
+            spare = r * Math.sin(a); return r * Math.cos(a);
+        };
+        const vary = (sd) => Math.exp(sd * gauss());
+        const s5 = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : 10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5);   // 5 次多項式の軌跡（FifthPoly）
+        const clampPos = (p) => Math.max(ANGLE_MIN, Math.min(ANGLE_MAX, p));
+        const moveMs = (from, to, speed01) => Math.max(MIN_MOVE_MS, speed01 > 0 ? Math.abs(to - from) * 100 / speed01 : MIN_MOVE_MS);   // ファームの computeMoveMs
+
+        // 筋電の大きさ [µV]（[屈筋, 伸筋]）
+        //  単純反復：8 区間（掌屈 行き・端で保持・戻り・中心で保持、背屈 …）＝ デモの推移のダミーデータ（demoData）の条件 A と同じ基準の値。
+        //  「行き」は終わりに向けて大きくする（0.7→1.3 倍。demoData の平均波形と同じ）
+        const LV_SIMPLE = [[8.5, 11.2, 4.3, 3.4, 3.4, 3.4, 3.5, 3.4], [8.9, 6.5, 6.5, 6.5, 5.9, 5.6, 5.2, 5.6]];
+        const LV_REST = [3.4, 5.6];
+        //  アシスト：状態（1 随意・2 伸張・3 保持・4 復帰）ごとに [掌屈のとき, 背屈のとき]
+        const LV_ASSIST = { 1: [[14, 6.5], [4.5, 13]], 2: [[9.5, 7], [4, 8.5]], 3: [[10.5, 6.5], [3.8, 7.5]], 4: [[4.2, 6.2], [4.2, 6.2]] };
+
+        // ---------------- 模擬デバイス（状態は PMX_DualMode_BLE.ino の変数に合わせる。位置は 0.01° 単位） ----------------
+        const dv = {
+            connected: false, pendingM: false, seq: 0, lastR: 0, sessionStart: devMs(T0) + 1500,
+            mode: 0, pending: null, centering: null,
+            pos: 0, prevPos: 0, prevMs: 0, speed: 0, torque: 0,
+            motion: null,                 // 位置の指令（5 次多項式）{ from, to, t0, dur }
+            free: true, patient: null, patientDir: 1,
+            cycle: 0,
+            sp: { pp: 100, dp: 100, off: 0, rows: [] }, step: 0, phase: 0, phaseStart: 0, phaseTime: 0, target: 0, power: 100,
+            as: { dEnd: 6000, pEnd: -8000, pT: 500, dT: 500 }, st: 0, rest: 0, cand: 0, holdMs: 0, committed: 0, activeT: 500, endAt: 0,
+            lvF: [1, 1],                  // 回ごとの筋電の倍率
+            hist: [],                     // 筋電の大きさの履歴 { t（PC の時計）, lv: [屈筋, 伸筋] }
+        };
+        class Notify extends EventTarget {
+            constructor() { super(); this.uuid = NOTIFY_UUID; this.value = null; this.subscribed = false; this.queue = []; }
+            async startNotifications() { await wait(30); this.subscribed = true; dv.pendingM = true; return this; }   // ファームは購読の直後に M を送る
+            async stopNotifications() { await wait(10); this.subscribed = false; this.queue = []; return this; }
+            send(buf) { if (this.subscribed && dv.connected) this.queue.push(buf); }
+            flush() {   // 実機と同じく、数件ずつまとめて届く
+                const q = this.queue; this.queue = [];
+                for (const b of q) { this.value = new DataView(b); this.dispatchEvent(new Event('characteristicvaluechanged')); }
+            }
+        }
+        const notify = new Notify();
+        const i16 = (x) => Math.max(-32768, Math.min(32767, Math.round(x)));
+        function sendD(now) {
+            const b = new ArrayBuffer(20), v = new DataView(b);
+            v.setUint8(0, 68); v.setUint8(1, dv.mode); v.setUint16(2, dv.seq++ & 0xFFFF, true); v.setUint32(4, now >>> 0, true);
+            v.setUint16(8, Math.min(65535, dv.cycle), true); v.setUint8(10, dv.mode === 2 ? dv.st : dv.phase);
+            v.setInt16(11, i16(dv.pos), true); v.setInt16(13, i16(dv.speed), true);
+            v.setInt16(15, i16(dv.torque), true); v.setInt16(17, i16(dv.torque / KT), true); v.setUint8(19, 5);
+            notify.send(b);
+        }
+        function sendM(now) {
+            const b = new ArrayBuffer(19), v = new DataView(b);
+            v.setUint8(0, 77); v.setUint8(1, dv.mode);
+            if (dv.mode === 2) {
+                v.setUint8(2, Math.floor(dv.as.pT * 100 / MAX_TORQUE_MNM)); v.setUint8(3, Math.floor(dv.as.dT * 100 / MAX_TORQUE_MNM));
+                v.setInt8(6, Math.trunc(dv.as.pEnd / POS_SCALE)); v.setInt8(8, Math.trunc(dv.as.dEnd / POS_SCALE));
+            } else {
+                const r = dv.sp.rows;
+                v.setUint8(2, dv.sp.pp); v.setUint8(3, dv.sp.dp); v.setInt8(4, dv.sp.off);
+                if (r[0]) { v.setUint8(5, r[0][0]); v.setInt8(6, r[0][1]); }
+                if (r[1]) { v.setUint8(7, r[1][0]); v.setInt8(8, r[1][1]); }
+            }
+            v.setUint32(9, now >>> 0, true); v.setUint32(13, dv.sessionStart >>> 0, true); v.setUint16(17, Math.min(65535, dv.cycle), true);
+            notify.send(b);
+        }
+        function sendE(code, now, mode) {
+            const b = new ArrayBuffer(7), v = new DataView(b);
+            v.setUint8(0, 69); v.setUint8(1, code); v.setUint32(2, now >>> 0, true); v.setUint8(6, mode);
+            notify.send(b);
+        }
+        function sendR(now, t) {   // RTC の時刻（PC の時計）と millis()/micros() の組
+            const b = new ArrayBuffer(20), v = new DataView(b), d = new Date(performance.timeOrigin + t);
+            v.setUint8(0, 82); v.setUint8(1, 1); v.setUint32(2, now >>> 0, true); v.setUint32(6, (now * 1000 + 300) >>> 0, true);
+            v.setUint16(10, d.getFullYear(), true); v.setUint8(12, d.getMonth() + 1); v.setUint8(13, d.getDate());
+            v.setUint8(14, d.getHours()); v.setUint8(15, d.getMinutes()); v.setUint8(16, d.getSeconds());
+            v.setUint8(17, Math.floor(d.getMilliseconds() / 10)); v.setUint16(18, 900, true);
+            notify.send(b);
+        }
+        // BLE で受けた指令（ファームの bleWritten と同じ確認。範囲外・長さ不正は受け付けない）。反映は次のループ
+        function written(raw) {
+            const i8 = (x) => (x > 127 ? x - 256 : x), len = raw.length;
+            if (len < 1) return;
+            if (raw[0] === 0x00) { dv.pending = { mode: 0 }; return; }
+            if (raw[0] === 0x01) {
+                if (len < 4 || (len - 4) % 2 !== 0) return;
+                const rows = [];
+                for (let i = 0; i < Math.min(2, (len - 4) / 2); i++) {
+                    const a = i8(raw[5 + i * 2]);
+                    if (a < -90 || a > 70) return;
+                    rows.push([raw[4 + i * 2], a]);
+                }
+                dv.pending = { mode: 1, sp: { pp: Math.min(100, raw[1]), dp: Math.min(100, raw[2]), off: i8(raw[3]), rows } };
+                return;
+            }
+            if (raw[0] === 0x02 && len >= 5) {
+                const dEnd = i8(raw[1]), pEnd = i8(raw[2]);
+                if (dEnd < 0 || dEnd > 70 || pEnd > 0 || pEnd < -90) return;
+                dv.pending = { mode: 2, as: { dEnd: dEnd * POS_SCALE, pEnd: pEnd * POS_SCALE,
+                                              pT: Math.max(1, Math.min(100, raw[3]) * MAX_TORQUE_MNM / 100), dT: Math.max(1, Math.min(100, raw[4]) * MAX_TORQUE_MNM / 100) } };
+            }
+        }
+        // 推定トルク [mNm]（掌屈が負）：伸ばすほど大きく、端で強度 × 0.9（掌屈）／0.6（背屈）。戻りはその半分以下
+        function torqueModel() {
+            const noise = gauss() * 4;
+            let span = 0, frac = 0, lim = 0, back = false;
+            if (dv.mode === 1 && dv.sp.rows.length && !dv.free) {
+                const off = dv.sp.off * POS_SCALE;
+                span = dv.target - off; frac = span ? (dv.pos - off) / span : 0; lim = dv.power * MAX_TORQUE_MNM / 100; back = dv.phase >= 2;
+            } else if (dv.mode === 2 && !dv.free) {
+                span = dv.committed > 0 ? dv.as.dEnd : dv.as.pEnd; frac = span ? dv.pos / span : 0; lim = dv.activeT; back = dv.st === 4;
+            }
+            if (!span) return noise * 0.5;
+            frac = Math.max(0, Math.min(1.1, frac));
+            const side = span < 0 ? 0.9 : 0.6;
+            const mag = back ? lim * side * 0.5 * frac ** 1.5 : lim * side * (0.12 + 0.88 * frac ** 1.5);
+            return Math.sign(span) * mag * (1 + 0.02 * gauss()) + noise;
+        }
+        // アシストの随意運動の台本（脱力中の位置）：1.5〜2.3 秒待ってから、1.6〜2.2 秒で 18〜26° 動かして止める（±0.2° のゆっくりした揺れ）
+        function patientPos(now) {
+            const p = dv.patient;
+            return p.rest + p.dir * p.amp * s5((now - p.start) / p.dur) + 20 * Math.sin(2 * Math.PI * 0.3 * (now - p.t0) / 1000);
+        }
+        // ---- 中立化・単純反復・アシスト（ファームの beginCentering / finishCentering / setupNextStep / simpleStep / assistStep と同じ流れ） ----
+        function beginCentering(mode, now) {
+            const start = mode === 2 ? 0 : dv.sp.off * POS_SCALE, ms = moveMs(dv.pos, start, INIT_SPEED);
+            dv.free = false; dv.patient = null; dv.motion = null;
+            dv.centering = { target: mode, from: dv.pos, to: start, t0: now, dur: ms, end: now + ms + 1000 };
+            sendE(5, now, mode);
+        }
+        function finishCentering(now) {
+            const c = dv.centering; dv.centering = null;
+            dv.pos = c.to; dv.motion = { from: c.to, to: c.to, t0: now, dur: 0 };
+            dv.mode = c.target;
+            sendE(3, now, dv.mode);
+            newCycleFactors();
+            if (dv.mode === 1) { dv.cycle = 0; dv.step = 0; setupNextStep(now); sendM(now); }
+            else if (dv.mode === 2) { dv.cycle = 1; enterWait(now); sendM(now); }
+        }
+        function setupNextStep(now) {
+            const rows = dv.sp.rows, off = dv.sp.off * POS_SCALE;
+            let skipped = 0;
+            while (skipped < rows.length) {
+                dv.phaseTime = rows[dv.step][0] * TIME_SCALE; dv.target = rows[dv.step][1] * POS_SCALE;
+                if (dv.target !== off) break;   // 動作ありのステップ
+                dv.step = (dv.step + 1) % rows.length; skipped++;
+            }
+            if (!rows.length || skipped >= rows.length) { dv.sp.rows = []; return; }   // 全ステップ 0°：動かない（ファームと同じ）
+            dv.power = dv.target < off ? dv.sp.pp : dv.sp.dp;
+            dv.phaseStart = now; dv.phase = 0;
+        }
+        function simpleStep(now) {
+            if (!dv.sp.rows.length) return;
+            const off = dv.sp.off * POS_SCALE;
+            switch (dv.phase) {
+                case 0: dv.motion = { from: dv.pos, to: dv.target, t0: now, dur: dv.phaseTime }; dv.phaseStart = now; dv.phase = 1; break;   // 往路の指令
+                case 1: if (now - dv.phaseStart >= dv.phaseTime + HOLD_MS) { dv.phaseStart = now; dv.phase = 2; } break;                   // 往路＋端点保持
+                case 2: dv.motion = { from: dv.pos, to: off, t0: now, dur: dv.phaseTime }; dv.phaseStart = now; dv.phase = 3; break;        // 復路の指令
+                case 3:                                                                                                                      // 復路＋中心保持
+                    if (now - dv.phaseStart >= dv.phaseTime + HOLD_MS) {
+                        dv.step++;
+                        if (dv.step >= dv.sp.rows.length) { dv.cycle++; dv.step = 0; newCycleFactors(); }
+                        setupNextStep(now);
+                    }
+                    break;
+            }
+        }
+        function enterWait(now) {   // S0：脱力して基準位置を覚える。次の随意運動の台本を決める（掌屈・背屈を交互に。最初は掌屈）
+            dv.free = true; dv.motion = null;
+            dv.rest = dv.pos; dv.st = 0; dv.committed = 0; dv.cand = 0; dv.holdMs = 0;
+            dv.prevPos = dv.rest; dv.prevMs = now;
+            dv.patientDir = -dv.patientDir;
+            dv.patient = { rest: dv.pos, t0: now, start: now + 1500 + rnd() * 800, dur: 1600 + rnd() * 600, amp: (18 + rnd() * 8) * POS_SCALE, dir: dv.patientDir };
+        }
+        function startPassive(now) {   // S2：止まった位置から可動域端まで 10°/s
+            const target = clampPos(dv.committed > 0 ? dv.as.dEnd : dv.as.pEnd), ms = moveMs(dv.pos, target, V_PASSIVE);
+            dv.activeT = Math.max(1, dv.committed > 0 ? dv.as.dT : dv.as.pT);
+            dv.free = false; dv.patient = null;
+            dv.motion = { from: dv.pos, to: target, t0: now, dur: ms };
+            dv.endAt = now + ms + MOVE_BUFFER_MS; dv.st = 2;
+        }
+        function startReturn(now) {    // S4：端から 0° へ 10°/s
+            const ms = moveMs(dv.pos, 0, V_PASSIVE);
+            dv.motion = { from: dv.pos, to: 0, t0: now, dur: ms };
+            dv.endAt = now + ms + MOVE_BUFFER_MS; dv.st = 4;
+        }
+        function assistStep(now, meas, dtMs) {
+            switch (dv.st) {
+                case 0: case 1: {   // 随意運動の検知と方向確定（±10° を超えて 2°/s 以下が 2 秒続いたら確定）
+                    const disp = dv.pos - dv.rest;
+                    const side = disp >= COMMIT_UNITS ? 1 : disp <= -COMMIT_UNITS ? -1 : 0;
+                    const stopped = Math.abs(meas) <= V_STOP;
+                    dv.st = side !== 0 ? 1 : 0;
+                    if (side !== 0 && stopped && side === dv.cand) dv.holdMs += dtMs;
+                    else if (side !== 0 && stopped) { dv.cand = side; dv.holdMs = dtMs; }
+                    else { dv.cand = 0; dv.holdMs = 0; }
+                    if (dv.cand !== 0 && dv.holdMs >= T_STILL_MS) { dv.committed = dv.cand; startPassive(now); }
+                    break;
+                }
+                case 2: if (now >= dv.endAt) { dv.endAt = now + T_HOLD_MS; dv.st = 3; } break;
+                case 3: if (now >= dv.endAt) startReturn(now); break;
+                case 4: if (now >= dv.endAt) { dv.cycle++; newCycleFactors(); enterWait(now); } break;
+            }
+        }
+        function newCycleFactors() { dv.lvF = [vary(0.08), vary(0.08)]; }
+        // いまの状態の筋電の大きさ [屈筋, 伸筋]
+        function levels(now) {
+            if (dv.centering || dv.mode === 0) return LV_REST;
+            if (dv.mode === 1) {
+                if (!dv.sp.rows.length) return LV_REST;
+                const d = dv.target < dv.sp.off * POS_SCALE ? 0 : 1, el = now - dv.phaseStart, T = Math.max(1, dv.phaseTime);
+                const k = dv.phase <= 1 ? (dv.phase === 1 && el >= T ? 1 : 0) : (dv.phase === 3 && el >= T ? 3 : 2);
+                const sh = k === 0 ? 0.7 + 0.6 * Math.min(1, dv.phase === 1 ? el / T : 0) : 1;
+                return [LV_SIMPLE[0][d * 4 + k] * sh * dv.lvF[0], LV_SIMPLE[1][d * 4 + k] * sh * dv.lvF[1]];
+            }
+            if (dv.st === 0) return LV_REST;
+            const lv = LV_ASSIST[dv.st][(dv.st === 1 ? dv.pos < dv.rest : dv.committed < 0) ? 0 : 1];
+            return [lv[0] * dv.lvF[0], lv[1] * dv.lvF[1]];
+        }
+        // 50Hz のループ 1 回（ファームの loop：購読直後の M・2 秒ごとの R → 中立化 → 読み取り → 指令の反映 → 状態機械 → D）
+        function loop(t) {
+            const now = devMs(t);
+            if (dv.pendingM) { dv.pendingM = false; sendM(now); }
+            if (now - dv.lastR >= 2000) { dv.lastR = now; sendR(now, t); }
+            if (dv.centering) {   // 一定速度で開始位置へ（この間 D は送らない）
+                const c = dv.centering;
+                dv.pos = c.from + (c.to - c.from) * Math.min(1, (now - c.t0) / c.dur);
+                dv.prevPos = dv.pos; dv.prevMs = now;
+                dv.hist.push({ t, lv: levels(now) });
+                if (now >= c.end) finishCentering(now);
+                return;
+            }
+            if (dv.free) { if (dv.patient) dv.pos = patientPos(now); }
+            else if (dv.motion) { const m = dv.motion; dv.pos = m.from + (m.to - m.from) * s5(m.dur > 0 ? (now - m.t0) / m.dur : 1); }
+            const dtMs = dv.prevMs ? Math.max(1, now - dv.prevMs) : LOOP_MS;
+            const meas = (dv.pos - dv.prevPos) * 100 / dtMs;   // 0.1°/s
+            dv.speed = meas + gauss() * 2;
+            dv.torque = torqueModel();
+            dv.hist.push({ t, lv: levels(now) });
+            if (dv.hist.length > 600) dv.hist.splice(0, dv.hist.length - 600);
+            if (dv.pending) {
+                const p = dv.pending; dv.pending = null;
+                if (p.mode === 1) dv.sp = p.sp; else if (p.mode === 2) dv.as = p.as;
+                if (p.mode === 0) { dv.mode = 0; dv.free = true; dv.patient = null; dv.motion = null; sendE(4, now, 0); }   // 停止＝脱力
+                else beginCentering(p.mode, now);
+                dv.prevPos = dv.pos; dv.prevMs = now;
+                return;
+            }
+            if (dv.mode === 1) simpleStep(now);
+            else if (dv.mode === 2) assistStep(now, meas, dtMs);
+            dv.prevPos = dv.pos; dv.prevMs = now;
+            if (dv.mode !== 0) sendD(now);
+        }
+        // 時刻 ts（PC の時計）の筋電の大きさ（デバイスのループの履歴から）
+        function lvAt(ts) {
+            const h = dv.hist;
+            if (!h.length) return LV_REST;
+            let lo = 0, hi = h.length - 1;
+            if (ts < h[0].t) return h[0].lv;
+            while (lo < hi) { const m = (lo + hi + 1) >> 1; if (h[m].t <= ts) lo = m; else hi = m - 1; }
+            return h[lo].lv;
+        }
+
+        const writeChar = { uuid: CHAR_UUID, async writeValue(b) {
+            const u = b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+            await wait(6); written(Uint8Array.from(u));
+        } };
+        const service = { uuid: SERVICE_UUID, async getCharacteristic(u) {
+            await wait(20);
+            if (u === CHAR_UUID) return writeChar;
+            if (u === NOTIFY_UUID) return notify;
+            throw new DOMException('見つからない', 'NotFoundError');
+        } };
+        const device = Object.assign(new EventTarget(), { id: 'demo-device', name: 'Wrist_Rehab_DualMode' });
+        device.gatt = {
+            device, connected: false,
+            async connect() { await wait(400); this.connected = true; dv.connected = true; return this; },
+            disconnect() { this.connected = false; dv.connected = false; notify.subscribed = false; device.dispatchEvent(new Event('gattserverdisconnected')); },
+            async getPrimaryService(u) { await wait(30); if (u !== SERVICE_UUID) throw new DOMException('見つからない', 'NotFoundError'); return service; },
+        };
+        const fakeBluetooth = { async requestDevice() { await wait(700); return device; }, async getAvailability() { return true; } };
+
+        // ---------------- 模擬 BITalino（1000Hz。フレームの並びは bitalino.py / ページの decodeFrame の逆） ----------------
+        const bt = { ctrl: null, acq: false, chans: [], roles: [], amp: [], base: [], startAt: 0, sent: 0, seq: 0 };
+        const UV_PER = (bits) => 3.3 / (1 << bits) / 1009 * 1e6;   // 1 カウントあたりの µV（EMG(mV) = (ADC/2^n − 0.5)×3.3/1009×1000）
+        function crc4(f) {   // ページの crc4ok と同じ計算で、最後のバイトの下位 4bit を決める
+            let x = 0;
+            for (let i = 0; i < f.length; i++) {
+                let b = f[i];
+                if (i === f.length - 1) b &= 0xF0;
+                for (let bit = 7; bit >= 0; bit--) { x = (x << 1) & 0x1F; if (x & 0x10) x ^= 0x03; x ^= (b >> bit) & 1; }
+            }
+            return x & 0x0F;
+        }
+        function frame(n, seq, vals) {   // n チャンネルのフレーム（5・6 番目は 6bit）。デジタル入力は I1=I2=1（実機と同じ）
+            const L = n <= 4 ? Math.ceil((12 + 10 * n) / 8) : Math.ceil((52 + 6 * (n - 4)) / 8), f = new Uint8Array(L);
+            const v = (k) => (k < n ? vals[k] : 0), set = (k, b) => { if (k <= L) f[L - k] = b & 0xFF; };
+            set(2, (0xC << 4) | (v(0) >> 6)); set(3, ((v(0) & 0x3F) << 2) | (v(1) >> 8)); set(4, v(1));
+            set(5, v(2) >> 2); set(6, ((v(2) & 3) << 6) | (v(3) >> 4)); set(7, ((v(3) & 0xF) << 4) | (v(4) >> 2)); set(8, ((v(4) & 3) << 6) | v(5));
+            f[L - 1] = (seq & 15) << 4;
+            f[L - 1] |= crc4(f);
+            return f;
+        }
+        const btOut = (bytes) => { try { if (bt.ctrl) bt.ctrl.enqueue(bytes); } catch (_) { /* 閉じた後 */ } };
+        function btCmd(b) {
+            if (b === 0x07) { if (!bt.acq) setTimeout(() => btOut(new TextEncoder().encode('BITalino_v5.2\n')), 20); return; }   // バージョン
+            if (b === 0x00 || b === 0xFF) { bt.acq = false; return; }                                                         // 停止
+            if ((b & 0x03) === 0x01 && !bt.acq) {                                                                               // 開始（チャンネルの印）
+                bt.chans = [];
+                for (let i = 0; i < 6; i++) if (b & (1 << (2 + i))) bt.chans.push(i);
+                // 筋の役割は画面のチャンネル欄から（屈筋→屈筋の値、伸筋→伸筋の値、無し→安静くらい）
+                bt.roles = bt.chans.map((i) => { const e = document.getElementById(`emgChr${i}`); return e ? e.value : ''; });
+                bt.amp = bt.chans.map(() => 3.4);
+                bt.base = bt.chans.map((_, c) => (c >= 4 ? 32 : [507, 515, 510, 513][c]));
+                bt.startAt = performance.now(); bt.sent = 0; bt.seq = 0; bt.acq = true;
+            }
+            // (code << 6) | 0x03 ＝サンプリング周波数の設定：1000Hz だけなので何もしない
+        }
+        function btEmit(t) {
+            if (!bt.acq || !bt.ctrl) return;
+            const k = 1 + BT_PPM * 1e-6, due = Math.floor((t - bt.startAt) / k), n = due - bt.sent;
+            if (n <= 0) return;
+            const nc = bt.chans.length, L = nc <= 4 ? Math.ceil((12 + 10 * nc) / 8) : Math.ceil((52 + 6 * (nc - 4)) / 8);
+            const out = new Uint8Array(n * L), vals = new Array(nc);
+            for (let i = 0; i < n; i++) {
+                const ts = bt.startAt + (bt.sent + i) * k, lv = lvAt(ts);
+                for (let c = 0; c < nc; c++) {
+                    const role = bt.roles[c], target = role === 'flex' ? lv[0] : role === 'ext' ? lv[1] : 3.0;
+                    bt.amp[c] += (target - bt.amp[c]) * 0.01;     // 時定数 100ms でなめらかに変える
+                    const bits = c >= 4 ? 6 : 10;
+                    // 20〜450Hz の帯域（フィルタの後）で目標の大きさになるように：分散 =（µV/カウント）² ÷ 0.86 − 丸めの分 1/12
+                    const sd = Math.sqrt(Math.max(0, (bt.amp[c] / UV_PER(bits)) ** 2 / 0.86 - 1 / 12));
+                    const hum = bits === 10 ? 1.2 * Math.sin(2 * Math.PI * 50 * (ts - T0) / 1000 + c) : 0;   // 電源 50Hz の混入（少し）
+                    vals[c] = Math.max(0, Math.min((1 << bits) - 1, Math.round(bt.base[c] + hum + gauss() * sd)));
+                }
+                out.set(frame(nc, bt.seq++, vals), i * L);
+            }
+            bt.sent = due;
+            btOut(out);
+        }
+        const port = {
+            readable: null, writable: null,
+            async open() {
+                await wait(300);
+                this.readable = new ReadableStream({ start: (c) => { bt.ctrl = c; } });
+                this.writable = new WritableStream({ write: (chunk) => { for (const b of chunk) btCmd(b); } });
+            },
+            async close() { bt.acq = false; try { if (bt.ctrl) bt.ctrl.close(); } catch (_) { /* 取り消し済み */ } bt.ctrl = null; this.readable = null; this.writable = null; },
+            getInfo() { return {}; },
+        };
+        const fakeSerial = Object.assign(new EventTarget(), { async requestPort() { await wait(400); return port; }, async getPorts() { return []; } });
+
+        // ---------------- 模擬カメラ（手首の角度に合わせて手の絵が動く。掌屈＝左、背屈＝右） ----------------
+        const cam = { canvas: null, ctx: null };
+        const rr = (c, x, y, w, h, r) => { c.beginPath(); if (c.roundRect) c.roundRect(x, y, w, h, r); else c.rect(x, y, w, h); };
+        function camDraw() {
+            const c = cam.ctx, W = 640, H = 360, deg = dv.pos / POS_SCALE, px = W / 2, py = 225;
+            c.fillStyle = '#2b3440'; c.fillRect(0, 0, W, H);
+            c.strokeStyle = 'rgba(255,255,255,0.35)'; c.setLineDash([6, 6]); c.lineWidth = 2;   // 中立位の線
+            c.beginPath(); c.moveTo(px, py); c.lineTo(px, 50); c.stroke(); c.setLineDash([]);
+            c.fillStyle = '#e9b48f'; c.strokeStyle = '#a8705a';
+            rr(c, px - 34, py - 6, 68, H - py + 20, 14); c.fill(); c.stroke();                 // 前腕
+            c.save(); c.translate(px, py); c.rotate(deg * Math.PI / 180);
+            for (let k = 0; k < 4; k++) { rr(c, -34 + k * 17.5, -150, 15, 60, 7); c.fill(); c.stroke(); }   // 指
+            rr(c, -36, -100, 72, 106, 20); c.fill(); c.stroke();                               // 手のひら
+            c.restore();
+            const d = new Date(), z = (x) => String(x).padStart(2, '0');
+            c.fillStyle = '#fff'; c.font = '18px sans-serif'; c.textBaseline = 'top';
+            c.textAlign = 'left'; c.fillText('デモ用カメラ（模擬）', 14, 12);
+            c.textAlign = 'right'; c.fillText(`${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}.${z(Math.floor(d.getMilliseconds() / 10))}`, W - 14, 12);
+            c.fillText(`${deg.toFixed(1)}°`, W - 14, H - 32);
+        }
+        function camStream() {
+            if (!cam.canvas) {
+                cam.canvas = document.createElement('canvas'); cam.canvas.width = 640; cam.canvas.height = 360;
+                cam.ctx = cam.canvas.getContext('2d'); camDraw(); setInterval(camDraw, 33);
+            }
+            return cam.canvas.captureStream(30);
+        }
+        const fakeMedia = Object.assign(new EventTarget(), {
+            async enumerateDevices() { return [{ kind: 'videoinput', deviceId: 'demo-camera', groupId: 'demo', label: 'デモ用カメラ（模擬）' }]; },
+            async getUserMedia(c) { if (!c || !c.video) throw new DOMException('映像なし', 'NotFoundError'); await wait(300); return camStream(); },
+            getSupportedConstraints() { return {}; },
+        });
+
+        // ---------------- 本物の入口を置き換える・動かす ----------------
+        const def = (name, val) => Object.defineProperty(Navigator.prototype, name, { get: () => val, configurable: true });
+        def('bluetooth', fakeBluetooth); def('serial', fakeSerial); def('mediaDevices', fakeMedia);
+        let nextLoop = performance.now(), lastFlush = 0;
+        setInterval(() => {   // 10ms ごと：遅れた分のループもまとめて回す（タブが裏に回って間引かれても、D・筋電を欠かさない）
+            const t = performance.now();
+            let k = 0;
+            while (nextLoop <= t && k++ < 1000) { loop(nextLoop); nextLoop += LOOP_MS; }
+            if (nextLoop <= t) nextLoop = t;
+            btEmit(t);
+            if (t - lastFlush >= 60) { lastFlush = t; notify.flush(); }
+        }, 10);
+        window.__demoSim = { dv, bt };   // 動作確認用（ページの処理からは使わない）
+    })();
+    </script>
+    <script>
         // BLE 識別子（ファームウェアと必ず一致させること）
         const SERVICE_UUID = "0979fbb4-70ed-4dd5-af21-51a7067f25ea";
         const CHAR_UUID    = "02ea9c24-b4b3-42de-88e7-0e418eb8b889";
@@ -1669,14 +2100,17 @@ const EMGAN = (function () {
     //   端末の種類を UA で分けない（カメラは一覧の名前から前面・背面を判断する）
     const EMG_ENABLED = !!navigator.serial;
     const IS_TOUCH = navigator.maxTouchPoints > 0;   // 指で操作する端末（カメラの許可前の選択肢に使う）
-    // デモ表示（ダミーデータ）：URL に ?demo を付けて開いたときだけ。数週間ぶんの記録の見た目を確かめる・報告用に画面を撮るためのもの。
-    // ?demo=週数,1日の回数（例 ?demo=8,3。省略は 8 週・1 日 2 回）。ページの中で作るだけで、ファイルには書かない（記録・保存・削除・CSV は使えない）
+    // デモ表示：URL に ?demo を付けて開いたときだけ。操作の流れを見せる・報告用に画面を撮るためのもの。
+    //  - 機器は模擬（ページ先頭の「デモ表示の模擬機器」）。接続 → 送信 → 筋電測定の準備 → 記録 → 結果 → これまでの推移、と本番と同じ流れで動く
+    //  - これまでの推移には、ダミーデータ（?demo=週数,1日の回数。例 ?demo=8,3。省略は 8 週・1 日 2 回）と、デモで記録した回を出す
+    //  - ファイルにも、ブラウザに覚えさせる設定（チャンネル・被験者ID・カメラ・履歴）にも書かない
+    //  - &result を付けると、最初からダミーデータの最後の回の「結果」を出す（例 ?demo=8,2&result）
     const DEMO = (() => {
         const q = new URLSearchParams(location.search);
         if (!q.has('demo')) return null;
         const [w, n] = (q.get('demo') || '').split(/[,，]/).map((s) => parseInt(s, 10));
         const lim = (v, lo, hi, d) => (Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
-        return { weeks: lim(w, 1, 52, 8), perDay: lim(n, 1, 6, 2), entries: [] };
+        return { weeks: lim(w, 1, 52, 8), perDay: lim(n, 1, 6, 2), result: q.has('result'), entries: [] };
     })();
 
     const RATE = 1000;                  // BITalino のサンプリング周波数（EMG は事実上 1000Hz のみ。設計検討 §1.3）
@@ -1732,6 +2166,7 @@ const EMGAN = (function () {
         }
     })();
     function saveChannels() {
+        if (DEMO) return;                // デモ表示では覚えさせない
         const a = [];
         for (let i = 0; i < 6; i++) a.push({ on: $(`emgCh${i}`).checked, role: $(`emgChr${i}`).value, name: $(`emgChn${i}`).value.trim() });
         try { localStorage.setItem(CH_STORE, JSON.stringify(a)); } catch (_) { /* 無視 */ }
@@ -2022,7 +2457,7 @@ const EMGAN = (function () {
         $('emgSection').classList.toggle('hidden', !on);
         document.body.classList.toggle('emg-view', on);   // 広い画面では筋電測定の画面だけ横幅を広げる
         // カメラは画面を移っても止めない（条件を変えて戻るたびに入れ直さなくてよいように）。止めるのは OFF ボタン
-        if (on) { if (!camStream && !DEMO) camFill(); refreshTrend(); showScreen(recording ? 'rec' : emgScreen); }   // 記録中なら記録中の画面、そうでなければ前に見ていた画面
+        if (on) { if (!camStream) camFill(); refreshTrend(); showScreen(recording ? 'rec' : emgScreen); }   // 記録中なら記録中の画面、そうでなければ前に見ていた画面
         else if (previewing) pvStop();                    // 他の画面に移ったら信号の確認はやめる（記録は続ける）
         refreshNow();
         devSync();
@@ -2155,7 +2590,7 @@ const EMGAN = (function () {
         if (pvBusy) { elog('信号の確認の開始・停止の途中です。少し待ってから記録を開始してください', 'error'); return; }
         let cmd = 0;
         recSubject = $('emgSubject').value.trim();
-        try { localStorage.setItem(SUBJ_STORE, recSubject); } catch (_) { /* 無視 */ }
+        if (!DEMO) { try { localStorage.setItem(SUBJ_STORE, recSubject); } catch (_) { /* 無視 */ } }
         lastAnalysis = null; $('repCard').classList.add('hidden');
         if (btUsed) {
             chList = selectedChannels();
@@ -2178,7 +2613,7 @@ const EMGAN = (function () {
         disp = btUsed ? { chList, chNames, parser, chunkT: rec.chunkT, chunkLastIdx: rec.chunkLastIdx, t0: recStartPc, dev: devUsed }
                       : { chList: [], chNames: [], parser: null, chunkT: [], chunkLastIdx: [], t0: recStartPc, dev: devUsed };
         if (btUsed) displayInit(chList.length);
-        recording = true; unsaved = true; lastSaved = null;
+        recording = true; unsaved = !DEMO; lastSaved = null;   // デモ表示は保存しないので、ページを閉じるときに確認しない
         if (btUsed) { btMode = 'frames'; await btWriter.write(Uint8Array.of(cmd)); btAcq = true; }
         camRecStart();                    // カメラが ON なら動画も撮る
         wakeOn();                         // 記録中は画面を消さない（タブレットで画面が消えると受信が止まりうる）
@@ -2214,9 +2649,10 @@ const EMGAN = (function () {
         refreshButtons(); refreshStats();
         elog(`記録停止：` + (btUsed && parser ? `BITalino 受信 ${parser.frames}・取りこぼし ${parser.lost}` : 'BITalino なし') +
              (devUsed ? `、デバイス 受信 ${devStats.count}・取りこぼし ${devStats.lost}` : '') +
-             (camUsed ? `、動画 ${camFrames.length} コマ` : '') + (dataDir ? '' : `。「保存」でファイルに残す`), 'success');
+             (camUsed ? `、動画 ${camFrames.length} コマ` : '') + (dataDir || DEMO ? '' : `。「保存」でファイルに残す`), 'success');
         await runReport();                // 筋電の大きさを計算して「結果」に出す
-        if (dataDir) await save();        // 保存先フォルダがあれば自動で保存する（保存したファイルがこれまでの推移になる）
+        if (DEMO) $('saveState').textContent = 'デモ表示のため保存しません';
+        else if (dataDir) await save();   // 保存先フォルダがあれば自動で保存する（保存したファイルがこれまでの推移になる）
         else $('saveState').textContent = '未保存（「保存」で保存）';
     }
 
@@ -2240,7 +2676,7 @@ const EMGAN = (function () {
     }
     // 準備の画面の「記録開始」：記録中の画面に移って記録を始める（始められなければ準備に戻る）
     async function goRec() {
-        if (recording || saving || DEMO) return;
+        if (recording || saving) return;
         showNeed('');
         const need = needText();
         if (need) { showNeed(need); return; }
@@ -2296,7 +2732,7 @@ const EMGAN = (function () {
         $('startNeed').textContent = needSticky || needText();
         $('camCard').classList.toggle('hidden', emgScreen === 'rec' && !camStream);   // 記録中の画面：カメラを使っていなければ欄ごと出さない
         $('emgSave').disabled = recording || saving || !((rec && rec.count > 0) || devRows.length > 0);
-        $('emgSave').classList.toggle('hidden', !!dataDir);     // 保存先フォルダがあれば停止時に自動で保存するので「保存」は出さない
+        $('emgSave').classList.toggle('hidden', !!dataDir || !!DEMO);   // 保存先フォルダがあれば停止時に自動で保存するので「保存」は出さない（デモ表示は保存しない）
         $('emgDelete').classList.toggle('hidden', !lastSaved);  // 自動で保存した直後の記録だけ消せる
         $('emgDelete').disabled = recording || saving;
         $('dirPick').disabled = recording || saving;
@@ -2308,9 +2744,8 @@ const EMGAN = (function () {
         $('camToggle').disabled = recording || camBusy || (!camStream && !$('camSelect').value);
         $('camToggle').textContent = camStream ? 'OFF' : 'ON';
         $('emgRecBadge').classList.toggle('hidden', !recording);
-        // デモ表示：記録・保存・削除・CSV・機器の接続は使わせない（ダミーデータをファイルに書かない）
-        if (DEMO) for (const id of ['emgBtConnect', 'emgStart', 'emgAgain', 'emgSave', 'emgDelete', 'pvToggle', 'camToggle', 'camSelect',
-                                    'dirPick', 'dirAllow', 'emgSubject', 'histCsv']) $(id).disabled = true;
+        // デモ表示：機器の接続・記録は模擬の機器で使えるが、ファイルに書く操作（保存・削除・保存先・CSV）と被験者IDの変更は使わせない
+        if (DEMO) for (const id of ['emgSave', 'emgDelete', 'dirPick', 'dirAllow', 'emgSubject', 'histCsv']) $(id).disabled = true;
     }
 
     // ================= 経過時間の表示（1 秒ごと） =================
@@ -2558,7 +2993,7 @@ const EMGAN = (function () {
             pv.srcObject = camStream; pv.classList.remove('hidden');
             try { await pv.play(); } catch (_) { /* 自動再生は muted なので通常は失敗しない */ }
             camFrameLoop();
-            try { localStorage.setItem(CAM_STORE, v); } catch (_) { /* 無視 */ }
+            if (!DEMO) { try { localStorage.setItem(CAM_STORE, v); } catch (_) { /* 無視 */ } }
             $('camState').textContent = camSettings && camSettings.width ? `${camSettings.width}×${camSettings.height}` : '';
             await camFill();   // 許可の後は、名前の付いた一覧に替える
         } catch (e) {
@@ -2841,7 +3276,8 @@ const EMGAN = (function () {
                     if (trendSubject === recSubject) {
                         prev = trendAll.filter((x) => x.cond_key === entry.cond_key && x.start_iso < entry.start_iso && x.key !== entry.key).pop() || null;
                     }
-                    if (!FS_OK) { histUpsert(entry); refreshTrend(); }   // フォルダが使えないブラウザ：ブラウザの中に残す
+                    if (DEMO) { DEMO.entries = DEMO.entries.filter((x) => x.key !== entry.key).concat(entry); refreshTrend(); }   // デモ表示：ページの中だけで推移に足す
+                    else if (!FS_OK) { histUpsert(entry); refreshTrend(); }   // フォルダが使えないブラウザ：ブラウザの中に残す
                 }
             }
             renderReport(lastAnalysis, entry, prev);
@@ -3854,12 +4290,17 @@ const EMGAN = (function () {
         days.push(today);
         const entries = [];
         let last = null;
+        const nowMs = Date.now();
         days.forEach((d, di) => {
             const dayF = CH.map(() => vary(0.12));
             const plan = Array(opt.perDay).fill(0);
             if (d.getDay() === 5 && Math.floor(di / 3) % 2 === 0) plan.push(1);
+            // 今日の回は今より前に置く（デモで記録した回が今日の最後の回になり、「前回」が今日のダミーの回になるように）。
+            // 間隔は 40 分（日付が変わった直後は、0 時から今までを等分）
+            const gap = Math.min(40 * 60000, (nowMs - d.getTime()) / (plan.length + 1));
             plan.forEach((ci, si) => {
                 const st = new Date(d); st.setHours(10, 0, 0, 0); st.setMinutes(si * 40 + Math.floor(rnd() * 10));
+                if (di === days.length - 1) st.setTime(Math.floor((nowMs - (plan.length - si) * gap) / 1000) * 1000);
                 const isLast = di === days.length - 1 && si === plan.length - 1;
                 const rp = { version: 3, main: 0, groups: [group(ci, dayF, isLast)] };
                 const e = makeEntry(rp, 50, 'DEMO', st.toISOString(), `emgsync_${stamp(st)}_DEMO`);
@@ -3869,15 +4310,31 @@ const EMGAN = (function () {
         });
         return { entries, last };
     }
-    // デモ表示を始める：目立つ帯を出し、筋電測定の「結果」の画面（最後の回の結果＋これまでの推移）を開く
+    // デモ表示を始める：目立つ帯を出し、ダミーデータの推移を用意する。
+    // 通常は本番と同じく最初の画面から（設定欄にはダミーデータの条件 A を入れておく）。&result のときは最後の回の「結果」を開く
     function demoStart() {
         const d = demoData(DEMO);
         DEMO.entries = d.entries;
-        const bar = el('div', 'demo-banner', `ダミーデータ（デモ表示）　${DEMO.weeks} 週・1 日 ${DEMO.perDay} 回・傾向なし　— 記録・保存はできません`);
+        const bar = el('div', 'demo-banner', `デモ表示（模擬の機器・ダミーデータ）　推移は ${DEMO.weeks} 週・1 日 ${DEMO.perDay} 回ぶん・傾向なし　— 保存はしません`);
         document.body.prepend(bar);
-        recSubject = 'DEMO'; recStartDate = new Date(d.last.entry.start_iso);
+        recSubject = 'DEMO';
         $('emgSubject').value = 'DEMO';
         trendFocus = d.last.entry.cond_key;
+        // 保存先の欄：デモ表示は保存しない
+        $('dirRow').classList.remove('hidden'); $('dirName').textContent = 'デモ表示（保存しません）'; $('dirPick').classList.add('hidden');
+        // チャンネル：A1＝屈筋（橈側手根屈筋）、A2＝伸筋（橈側手根伸筋）。ブラウザには覚えさせない
+        for (let i = 0; i < 6; i++) {
+            $(`emgCh${i}`).checked = i < 2;
+            $(`emgChr${i}`).value = i === 0 ? 'flex' : i === 1 ? 'ext' : '';
+            $(`emgChn${i}`).value = i === 0 ? '橈側手根屈筋' : i === 1 ? '橈側手根伸筋' : '';
+        }
+        // 単純反復の設定欄：ダミーデータの条件 A（中心 0°、掌屈 3.0 秒→60° 60%、背屈 3.0 秒→40° 60%）。入力の処理（表示の更新）も通す
+        const c = d.last.entry.cond;
+        const set = (id, v) => { const e = document.getElementById(id); if (e) { e.value = String(v); e.dispatchEvent(new Event('input', { bubbles: true })); } };
+        set('time1', c.t1_s.toFixed(1)); set('angle1', Math.abs(c.a1_deg)); set('time2', c.t2_s.toFixed(1)); set('angle2', Math.abs(c.a2_deg));
+        set('palmarPower', c.palmarPower); set('dorsalPower', c.dorsalPower);
+        if (!DEMO.result) return;
+        recStartDate = new Date(d.last.entry.start_iso);
         $('modeEmg').checked = true;              // 読み込み後の onModeChange で筋電測定の画面になる
         emgScreen = 'report';
         $('repCard').classList.remove('hidden');
