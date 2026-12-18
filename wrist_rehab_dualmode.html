@@ -21,12 +21,15 @@
        筋電測定（オプション、2026-12-16 追加・同日 UI 改修。12-16 夜：PC と Android タブレットの両対応・動画・レポートを追加）：
          Web Serial のあるブラウザ（PC 版 Chrome/Edge、Android の Chrome 138 以降）のときだけ、見出し「動作制御」の切替の横に、
          見出し「計測」を付けて「筋電測定」ボタンを出す（動作モードの一つと誤解されないよう見出しを分ける。iPhone・iPad では出さない）。
-         画面は幅 900px 以上で2列（左：現在の動作・BITalino・カメラ・記録、右：波形・結果・経過）、それより狭いと1列。
+         画面は 4 つに分ける（12-16 夜）：準備（現在の動作・BITalino・保存先と被験者ID・信号の確認・カメラ）→ 記録開始で「記録中」
+         （記録時間・波形・カメラ・記録の終了）→ 終了すると「結果」（結果・これまでの推移・もう一度記録・この記録を削除）。
+         準備から「これまでの推移」だけを見ることもできる。記録中は他の画面に移っても記録を続け、戻ると記録中の画面を出す。
+         信号の確認は、記録せずに BITalino の波形を見るだけ（電極の確認用）。幅 900px 以上で準備・記録中は2列、それより狭いと1列。
          カメラ（任意）：ON にしておくと記録と同時に動画を撮る（MediaRecorder、音声なし）。コマごとの撮影時刻を記録と同じ時計で残す。
-         結果：記録停止後にページ内で解析し（==ANALYSIS== 部分。emgsync_analyze.py と同じ計算）、向きごとに伸張側・短縮側の筋の
-         「移動中」「保持」の筋電 RMS の安静時との比を出す。保存先フォルダ（File System Access API で一度選ぶ）があれば、停止時に
-         自動で 保存先/被験者ID/ に保存し、経過はそのフォルダの meta.json から作る（外部には送らない）。フォルダが使えないブラウザでは
-         ダウンロードで保存し、経過はこの端末のブラウザ（localStorage）に残す（書き出し・読み込みで別の端末へ移せる）。
+         結果：記録停止後にページ内で解析し（==ANALYSIS== 部分。emgsync_analyze.py と同じ計算）、筋電の 200ms RMS 包絡線から、
+         最後まで終えた往復の間の筋ごとの平均・P95［µV］と、1 往復の平均波形（8 区間）を出す（12-18 改め。以前は安静時との比）。保存先フォルダ（File System Access API で一度選ぶ）があれば、停止時に
+         自動で 保存先/被験者ID/ に保存し、これまでの推移はそのフォルダの meta.json から作る（外部には送らない）。フォルダが使えないブラウザでは
+         ダウンロードで保存し、これまでの推移はこの端末のブラウザ（localStorage）に残す（書き出し・読み込みで別の端末へ移せる）。
          筋電測定の画面は「デバイスに送ってある設定のまま筋電を測る画面」で、ここからは設定を送らない（停止ボタンは常に表示）。
          BITalino（BT 版、Web Serial、1000Hz）と、デバイスの送り返し（BLE Notify、NOTIFY_UUID）を同時に受け、
          共通の PC の時計で bitalino / device / rtc の CSV と meta.json を保存する（eval/EmgSyncTest/emgsync_analyze.py で解析）。
@@ -183,6 +186,19 @@
 
         /* ===== 筋電測定（オプション）：ページ共通のボタン・入力の見た目をこの画面の中だけ上書きする ===== */
         .card.emg { border-left: 5px solid #d63384; }
+        /* 画面（準備・記録中・結果・これまでの推移）：data-on にその画面の名前を含まない要素は隠す（showScreen） */
+        .scr-off { display: none !important; }
+        #emgSection button.big { display: block; width: 100%; padding: 14px; font-size: 18px; font-weight: bold; border-radius: 10px; margin-top: 10px; }
+        #emgSection .need { margin-top: 6px; font-size: 0.9em; color: #b91c1c; font-weight: bold; }
+        .rec-card .rec-time { font-size: 1.0em; color: #555; }
+        .rec-card .rec-time b { font-size: 2.4em; color: #9d174d; font-variant-numeric: tabular-nums; margin-left: 6px; }
+        .rec-card .rec-state { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 0.9em; margin: 6px 0 4px; color: #444; }
+        /* 結果・これまでの推移の画面は 1 列（グラフを広く使う） */
+        #emgSection[data-scr="report"] .emg-cols, #emgSection[data-scr="hist"] .emg-cols { display: block; }
+        /* 記録中はカメラのプレビューを小さく（波形を主にする） */
+        #emgSection[data-scr="rec"] #camPreview { max-height: 200px; }
+        /* 筋電測定の画面では「停止（脱力）」をいつも画面の下端に見せる（画面が長くてもすぐ押せるように） */
+        body.emg-view #stopBtn { position: sticky; bottom: 10px; z-index: 30; background-color: #fff; box-shadow: 0 2px 10px rgba(0,0,0,0.15); }
         #emgSection .emg-now { font-size: 1.0em; font-weight: bold; padding: 8px 12px; border-radius: 4px; background: #f8f9fa; color: #444; }
         #emgSection .emg-now.run  { background: #fdeaf3; color: #9d174d; }
         #emgSection .emg-now.idle { background: #f1f3f5; color: #666; }
@@ -212,7 +228,7 @@
         .rep-status { font-size: 0.9em; color: #666; }
         .hist-msg { font-size: 0.9em; color: #28a745; font-weight: bold; overflow-wrap: anywhere; }
         .hist-msg.err { color: #dc3545; }
-        .rep-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }   /* 1 行＝1 つの向き（伸張側｜短縮側） */
+        .rep-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }   /* 筋ごとの記録全体の値 */
         @media (max-width: 520px) { .rep-grid { grid-template-columns: 1fr; } }
         .rep-tile { border: 1px solid #e5e7eb; border-radius: 8px; padding: 10px 12px; }
         .rep-tile h4 { margin: 0 0 8px; font-size: 0.95em; color: #444; }
@@ -228,12 +244,23 @@
         .rep-table th:first-child, .rep-table td:first-child { text-align: left; }
         #emgSection details summary { cursor: pointer; font-size: 0.85em; color: #666; margin-top: 10px; }
         #emgSection .row-del { padding: 0 6px; border: none; color: #999; background: none; font-size: 14px; }
-        /* 経過のグラフ */
+        /* これまでの推移のグラフ */
         .trend-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.82em; color: #444; margin: 4px 0; }
         .trend-legend i { display: inline-block; width: 18px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 5px; }
         .trend-legend i.dot { width: 8px; height: 8px; border: 2px solid #666; border-radius: 50%; background: #fff; }
         .trend-wrap { position: relative; }
-        #trendCanvas { width: 100%; height: 560px; display: block; touch-action: pan-y; }
+        .trend-cv, #repWave { width: 100%; height: 300px; display: block; touch-action: pan-y; }
+        .trend-sw { display: flex; gap: 0; margin: 4px 0 8px; }
+        .trend-sw .seg-btn { border-radius: 0; margin: 0; min-width: 64px; }
+        .trend-sw .seg-btn:first-child { border-radius: 6px 0 0 6px; } .trend-sw .seg-btn:last-child { border-radius: 0 6px 6px 0; margin-left: -1px; }
+        #emgSection .trend-sw .seg-btn.on { background: #d63384; color: #fff; border-color: #d63384; }
+        .trend-h { font-size: 0.9em; font-weight: bold; color: #444; margin: 12px 0 2px; }
+        .trend-legend i.mk { width: 7px; height: 7px; border: none; border-radius: 50%; opacity: 0.4; }
+        .trend-legend i.mk.big { width: 11px; height: 11px; opacity: 1; }
+        .trend-other { margin: 6px 0; } .trend-other summary { font-size: 0.85em; color: #444; cursor: pointer; }
+        .rep-table tr.hl td { background: #fff6d6; }
+        .rep-num b small { font-size: 0.5em; font-weight: normal; color: #666; }
+        .rep-h { margin: 16px 0 4px; font-size: 0.95em; color: #444; }
         .viz-tip { position: absolute; pointer-events: none; background: #fff; border: 1px solid #d0d5db; border-radius: 6px;
                    padding: 6px 9px; font-size: 12px; color: #444; box-shadow: 0 2px 8px rgba(0,0,0,0.12); white-space: nowrap; z-index: 20; }
         .viz-tip b { color: #1f2933; font-variant-numeric: tabular-nums; }
@@ -433,13 +460,15 @@
          筋電測定（オプション）：モード切替の「筋電測定」を選んだときだけ表示（PC 版 Chrome/Edge のみ）
          「デバイスに送ってある設定のまま筋電を測る画面」。ここからは設定を送らない
          ============================================================= -->
-    <div id="emgSection" class="hidden">
+    <div id="emgSection" class="hidden" data-scr="setup">
+      <!-- 筋電測定は 4 つの画面に分ける：setup（準備）→ rec（記録中）→ report（結果）、hist（これまでの推移）。
+           各カードの data-on に、そのカードを出す画面を書く（showScreen が切り替える） -->
       <div class="emg-cols">
         <!-- 左の列：操作 -->
         <div class="emg-col">
 
-        <!-- ① 現在の動作（デバイスからの送り返しで表示） -->
-        <div class="card emg">
+        <!-- 現在の動作（デバイスからの送り返しで表示） -->
+        <div class="card emg" data-on="setup rec">
             <h3>現在の動作</h3>
             <div id="emgNow" class="emg-now">—</div>
             <div class="emg-live">
@@ -449,8 +478,8 @@
             </div>
         </div>
 
-        <!-- ② BITalino の接続とチャンネル（チャンネルごとに、使うか・屈筋／伸筋・筋の名前） -->
-        <div class="card emg">
+        <!-- BITalino の接続とチャンネル（チャンネルごとに、使うか・屈筋／伸筋・筋の名前） -->
+        <div class="card emg" data-on="setup">
             <h3>BITalino</h3>
             <div class="emg-row">
                 <button id="emgBtConnect" class="primary">接続</button>
@@ -460,19 +489,8 @@
             <div class="emg-chs" id="emgChRow"></div>
         </div>
 
-        <!-- ③ カメラ（動画の同時記録。カメラを ON にしておくと、記録開始で動画も撮る） -->
-        <div class="card emg">
-            <h3>カメラ</h3>
-            <div class="emg-row">
-                <select id="camSelect"></select>
-                <button id="camToggle">ON</button>
-                <span id="camState"></span>
-            </div>
-            <video id="camPreview" class="hidden" muted playsinline autoplay></video>
-        </div>
-
-        <!-- ④ 記録 -->
-        <div class="card emg">
+        <!-- 記録の準備：保存先・被験者ID・記録開始 -->
+        <div class="card emg" data-on="setup">
             <h3>記録</h3>
             <div class="emg-row hidden" id="dirRow">
                 <span>保存先 <b id="dirName">—</b></span>
@@ -482,47 +500,75 @@
             <div class="emg-row">
                 <label>被験者ID <input type="text" id="emgSubject" class="wide" list="emgSubjectList" autocomplete="off"></label>
                 <datalist id="emgSubjectList"></datalist>
+                <button id="histOpen">これまでの推移を見る</button>
             </div>
+            <button id="emgStart" class="primary big" disabled>● 記録開始</button>
+            <div id="startNeed" class="need"></div>
+        </div>
+
+        <!-- 記録中：記録時間・受信の状態・記録の終了 -->
+        <div class="card emg rec-card" data-on="rec">
+            <h3>記録中</h3>
+            <div class="rec-time"><span>記録時間</span> <b id="recTime">0:00</b></div>
+            <div class="rec-state" id="recState"></div>
+            <button id="emgStop" class="primary big" disabled>■ 記録を終了</button>
+        </div>
+
+        <!-- 結果の画面の操作 -->
+        <div class="card emg" data-on="report">
             <div class="emg-row">
-                <button id="emgStart" class="primary" disabled>● 記録開始</button>
-                <button id="emgStop" disabled>■ 記録停止</button>
+                <button id="emgAgain" class="primary">● もう一度記録</button>
                 <button id="emgSave" disabled>保存</button>
                 <button id="emgDelete" class="hidden">この記録を削除</button>
-                <span>経過 <b id="emgElapsed">0</b> 秒</span>
+                <button id="toSetup1">設定に戻る</button>
+                <span id="saveState" class="hist-msg"></span>
+            </div>
+        </div>
+
+        <!-- これまでの推移の画面の操作 -->
+        <div class="card emg" data-on="hist">
+            <div class="emg-row">
+                <button id="toSetup2">← 準備に戻る</button>
             </div>
         </div>
 
         </div>
-        <!-- 右の列：波形・結果・経過 -->
+        <!-- 右の列：波形・カメラ・結果・これまでの推移 -->
         <div class="emg-col">
 
-        <!-- ⑤ 波形（直近 10 秒） -->
-        <div class="card emg">
-            <h3>波形</h3>
+        <!-- 波形（準備の画面では「信号の確認」＝記録せずに受けるだけ。記録中は記録している波形。直近 10 秒） -->
+        <div class="card emg" data-on="setup rec">
+            <h3 id="waveTitle">波形</h3>
+            <div class="emg-row" data-on="setup">
+                <button id="pvToggle" disabled>信号を確認</button>
+            </div>
             <canvas id="emgWave"></canvas>
         </div>
 
-        <!-- ⑥ 結果（記録停止後に自動で解析して表示） -->
-        <div class="card emg hidden" id="repCard">
+        <!-- カメラ（動画の同時記録。カメラを ON にしておくと、記録開始で動画も撮る） -->
+        <div class="card emg" id="camCard" data-on="setup rec">
+            <h3>カメラ</h3>
+            <div class="emg-row" data-on="setup">
+                <select id="camSelect"></select>
+                <button id="camToggle">ON</button>
+                <span id="camState"></span>
+            </div>
+            <video id="camPreview" class="hidden" muted playsinline autoplay></video>
+        </div>
+
+        <!-- 結果（記録停止後に自動で解析して表示） -->
+        <div class="card emg hidden" id="repCard" data-on="report">
             <h3>結果 <span id="repWhen" class="rep-tag"></span></h3>
             <div id="repBody"></div>
         </div>
 
-        <!-- ⑦ 経過（被験者ごと。保存先フォルダの記録〔meta.json〕から作る。フォルダが使えないブラウザでは、ブラウザの中に残す） -->
-        <div class="card emg" id="trendCard">
-            <h3>経過 <span id="trendWho" class="rep-tag"></span></h3>
+        <!-- これまでの推移（被験者ごと。保存先フォルダの記録〔meta.json〕から作る。フォルダが使えないブラウザでは、ブラウザの中に残す） -->
+        <div class="card emg" id="trendCard" data-on="report hist">
+            <h3>これまでの推移 <span id="trendWho" class="rep-tag"></span></h3>
             <div id="trendEmpty" class="rep-status">—</div>
             <div id="trendBody" class="hidden">
-                <div class="trend-legend">
-                    <span><i style="border-color:#257de0"></i>移動中</span>
-                    <span><i style="border-color:#f47230"></i>保持</span>
-                    <span><i class="dot"></i>条件が最新回と違う</span>
-                </div>
-                <div class="trend-wrap">
-                    <canvas id="trendCanvas" tabindex="0" aria-label="被験者ごとの経過のグラフ（安静時との比）"></canvas>
-                    <div id="trendTip" class="viz-tip hidden"></div>
-                </div>
-                <details>
+                <div id="trendCharts"></div>
+                <details id="trendList">
                     <summary>一覧</summary>
                     <div class="table-wrap"><table class="rep-table" id="trendTable"></table></div>
                 </details>
@@ -1079,22 +1125,28 @@ const EMGAN = (function () {
         BAND_LO_HZ: 20, BAND_HI_HZ: 450, TAPER_HZ: 2, NOTCH_HALF_HZ: 1,   // 筋電のフィルタ
         EMG_GAIN: 1009, EMG_VCC: 3.3,
         SEG_GAP_S: 0.5,          // デバイスのデータがこれ以上途切れたら区間を分ける [s]
-        // ---- レポート（筋緊張の指標）。docs/筋電同時記録_設計検討.md §3.12 ----
+        // ---- レポート（筋電の大きさ）。docs/筋電同時記録_設計検討.md §3.12 ③ ----
+        //   これまでの臨床解析（tsmyo_*.py）と同じ考え方：200ms の RMS 包絡線 → 完全なサイクルの平均・P95、8 区間の平均、1 往復の平均波形
+        ENV_WIN_MS: 200,         // RMS 包絡線の窓 [ms]（中心合わせ。サンプル n の値は x[n-100]…x[n+99]。端はゼロ埋め）
+        BIN_S: 0.05,             // 1 往復の平均波形の刻み [s]（包絡線をこの幅で平均してから、サイクルの間で平均する）
         HOLD_S: 1.0,             // 単純反復の端点・中心の保持時間 [s]（ファームの HOLD_MS）
-        SETTLE_S: 0.2,           // 移動の終わりから保持の集計を始めるまでの間 [s]
-        MIN_WIN_S: 0.2,          // 集計に使う窓の最短 [s]
-        MIN_VALID_FRAC: 0.8,     // 窓の中で有効な筋電サンプルの割合の下限
-        MIN_HOLD_FRAC: 0.5,      // 区間が「移動時間＋保持時間×この割合」以上あれば完了した区間とみなす
-        ASSIST_WAIT_SKIP_S: 0.5, // アシストの待機（安静の基準）は、始めのこの時間を除く [s]
+        CYCLE_TOL_S: 0.1,        // 区間が「移動時間＋保持時間 − これ」以上あれば、最後まで終えた区間とみなす [s]
+        MIN_WIN_S: 0.2,          // 区間ごとの RMS（segments）に使う窓の最短 [s]
+        MIN_VALID_FRAC: 0.8,     // 窓の中で有効な筋電サンプルの割合の下限（包絡線の 200ms 窓・区間の窓とも）
     };
     const PHASE_NAMES = {
         0: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路', 4: '更新待ち', 5: '初期位置へ' },
         1: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路' },
         2: { 0: '待機', 1: '随意', 2: '伸張', 3: '保持', 4: '復帰' },
     };
-    // 伸張の向き → 伸ばされる側の筋（掌屈で伸筋、背屈で屈筋が伸ばされる）と、短くなる側の筋
-    const STRETCHED_ROLE = { palmar: 'ext', dorsal: 'flex' };    // 伸張の向き → 伸ばされる側の筋（伸張側）
-    const SHORTENED_ROLE = { palmar: 'flex', dorsal: 'ext' };    // 伸張の向き → 短くなる側の筋（短縮側）
+    // 単純反復の 1 往復の 8 区間（掌屈ステップ → 背屈ステップの順。ファームの往路＝移動＋端点保持、復路＝移動＋中心保持）
+    //   [id, 名前, 向き, 往路(1)/復路(3), 移動(move)/保持(hold)]
+    const SECTIONS = [
+        ['palmar_out', '掌屈 行き', 'palmar', 1, 'move'], ['palmar_hold', '掌屈 端で保持', 'palmar', 1, 'hold'],
+        ['palmar_back', '掌屈 戻り', 'palmar', 3, 'move'], ['palmar_center', '中心で保持（掌屈の後）', 'palmar', 3, 'hold'],
+        ['dorsal_out', '背屈 行き', 'dorsal', 1, 'move'], ['dorsal_hold', '背屈 端で保持', 'dorsal', 1, 'hold'],
+        ['dorsal_back', '背屈 戻り', 'dorsal', 3, 'move'], ['dorsal_center', '中心で保持（背屈の後）', 'dorsal', 3, 'hold'],
+    ];
 
     // ---------------- 数値の道具 ----------------
     // 1 次の最小二乗（numpy.polyfit(x, y, 1) と同じ）。戻り値 [傾き, 切片]
@@ -1337,6 +1389,44 @@ const EMGAN = (function () {
             res.filter = { band_hz: [C.BAND_LO_HZ, C.BAND_HI_HZ], mains_hz: F.mains, mains_detect: F.mainsInfo };
         } else res.notes.push('筋電（BITalino）のデータがない');
 
+        // ---- RMS 包絡線（記録全体で計算してから切り出す。切ってから計算すると切り口で値が低く出るため） ----
+        // 200ms・中心合わせ・1ms ずらし・矩形窓：env[n] = √( Σ_{j=n-100}^{n+99} x[j]² / 200 )。記録の外はゼロとみなす
+        // （numpy の np.sqrt(np.convolve(x*x, np.ones(200)/200, mode="same")) と同じ）。
+        // 窓の中の有効な（取りこぼしを埋めていない）サンプルが 8 割未満の時刻は使わない（envOk = 0）
+        let env = null, envOk = null;
+        if (filt) {
+            const W = Math.round(C.ENV_WIN_MS * fs / 1000), h = Math.floor(W / 2);
+            const span = (k) => [Math.max(0, k - h), Math.min(nE, k - h + W)];
+            env = filt.map((f) => {
+                const cs = new Float64Array(nE + 1);
+                for (let k = 0; k < nE; k++) cs[k + 1] = cs[k] + f[k] * f[k];
+                const e = new Float64Array(nE);
+                for (let k = 0; k < nE; k++) { const [lo, hi] = span(k); e[k] = Math.sqrt(Math.max(0, cs[hi] - cs[lo]) / W); }
+                return e;
+            });
+            const cv = new Int32Array(nE + 1);
+            for (let k = 0; k < nE; k++) cv[k + 1] = cv[k] + valid[k];
+            envOk = new Uint8Array(nE);
+            for (let k = 0; k < nE; k++) { const [lo, hi] = span(k); envOk[k] = cv[hi] - cv[lo] >= C.MIN_VALID_FRAC * W ? 1 : 0; }
+        }
+        // 包絡線の道具（共通時刻 [t0, t1) の範囲。値は mV）
+        const kRange = (t0, t1) => [Math.max(0, Math.ceil((t0 - tE0) / tEper)), Math.min(nE, Math.ceil((t1 - tE0) / tEper))];
+        const ENV = env ? {
+            // 平均（有効な時刻だけ。範囲の 8 割以上が有効でなければ null）
+            mean(c, t0, t1) {
+                const [k0, k1] = kRange(t0, t1);
+                if (k1 - k0 <= 0) return null;
+                let s = 0, n = 0;
+                for (let k = k0; k < k1; k++) if (envOk[k]) { s += env[c][k]; n++; }
+                return n >= C.MIN_VALID_FRAC * (k1 - k0) ? s / n : null;
+            },
+            // 有効な時刻の値を out に足す（記録全体の平均・P95 用）
+            collect(c, t0, t1, out) {
+                const [k0, k1] = kRange(t0, t1);
+                for (let k = k0; k < k1; k++) if (envOk[k]) out.push(env[c][k]);
+            },
+        } : null;
+
         // 共通時刻 [t0, t1) の筋電の RMS [mV]（有効なサンプルだけ）。窓が短い・欠けが多いときは null
         function winRms(c, t0, t1) {
             if (!filt || t1 - t0 < C.MIN_WIN_S) return null;
@@ -1372,7 +1462,7 @@ const EMGAN = (function () {
             s = i;
         }
         res.segments = segs;
-        res.report = filt ? buildReport(input, segs, chans, winRms, devIn, dev, tDev) : null;
+        res.report = filt ? buildReport(input, segs, chans, ENV, devIn, dev, tDev) : null;
         res.channels = chans.map((c) => ({ column: c.column, name: c.name, role: c.role || '' }));
         return res;
     }
@@ -1396,118 +1486,142 @@ const EMGAN = (function () {
         return best || first;
     }
 
-    // ---------------- レポート：伸張中・保持中の筋電の RMS と、安静時の RMS との比 ----------------
-    function buildReport(input, segs, chans, winRms, devIn, dev, tDev) {
+    // ---------------- レポート：筋電の大きさ（200ms の RMS 包絡線、µV） ----------------
+    // 単純反復：完全なサイクル（8 区間がそろった 1 往復。掌屈ステップ → 背屈ステップ）ごとに区間を切り出す。区間の境目は回ごとにフェーズの切り替わりにそろえる
+    //   ①記録全体の値＝完全なサイクルの 8 区間の包絡線の全サンプルの、平均と 95% 点
+    //   ②区間の値＝サイクルごとに区間内の包絡線を平均し、サイクルの間で平均
+    //   ③1 往復の平均波形＝包絡線を 50ms ごとに平均してから、サイクルの間で平均（回の間の 25〜75% 点も）
+    // アシスト（参考）：伸張→保持→復帰がそろった回。最初の伸張の始まりから最後の復帰の終わりまでで①と、状態ごとの平均（往復の長さが毎回違うので波形は作らない）
+    function buildReport(input, segs, chans, ENV, devIn, dev, tDev) {
         const params = input.params || [];
+        const r3 = (v) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 1000) / 1000);
+        const uV = (v) => (v === null || v === undefined ? null : r3(v * 1000));
+        const meanOf = (a) => { const v = a.filter((x) => x !== null && Number.isFinite(x)); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : null; };
+        const p95Of = (a) => (a.length ? quantileSorted(Float64Array.from(a).sort(), 0.95) : null);
         const groups = new Map();   // 条件ごと
-        const getG = (cond) => {
+        const getG = (cond, mode) => {
             const key = condKey(cond);
-            if (!groups.has(key)) groups.set(key, { key, cond, cycles: [], base: chans.map(() => []) });
+            if (!groups.has(key)) groups.set(key, { key, cond, mode, cycles: [] });
             return groups.get(key);
         };
-        const contiguous = (a, b) => Math.abs(segs[b].t_start_s - segs[a].t_end_s) < 0.05;
-        const nc = chans.length;
-        const rmsAll = (t0, t1) => chans.map((_, c) => winRms(c, t0, t1));
+        const near = (a, b) => b.t_start_s - a.t_end_s < 0.1;   // 間に短い指令の区間（1 行分）があっても続いているとみなす
 
-        for (let i = 0; i < segs.length; i++) {
-            const sg = segs[i];
-            const simple = sg.mode === 0 || sg.mode === 1, assist = sg.mode === 2;
-            // ---- 単純反復：往路（移動＋端点保持）と、続く復路の中心保持（安静の基準） ----
-            if (simple && sg.phase === 1 && sg.direction) {
-                const p = paramAt(params, sg.t_ms, false);
-                if (!p) continue;
-                const T = sg.direction === 'palmar' ? p.t1_s : p.t2_s;
-                const dur = sg.t_end_s - sg.t_start_s;
-                if (!(T > 0) || dur < T + C.HOLD_S * C.MIN_HOLD_FRAC) continue;   // 記録の端で途切れた往路は使わない
-                const g = getG(condOf(p));
-                const tm0 = sg.t_start_s, tm1 = sg.t_start_s + T, th0 = tm1 + C.SETTLE_S, th1 = sg.t_end_s;
-                const hd = devIn(th0, th1), pd = devIn(sg.t_start_s, sg.t_end_s);
-                const row = {
-                    t_s: sg.t_start_s, cycle: sg.cycle, direction: sg.direction,
-                    move_mV: rmsAll(tm0, tm1), hold_mV: rmsAll(th0, th1), base_mV: chans.map(() => null),
-                    torque_hold_mNm: hd.length ? hd.reduce((a, k) => a + Math.abs(dev.torque[k]), 0) / hd.length : null,
-                    angle_deg: pd.length ? (sg.direction === 'palmar' ? Math.min(...pd.map((k) => dev.pos[k])) : Math.max(...pd.map((k) => dev.pos[k]))) : null,
-                };
-                // 続く復路（間の短い「復路指令」は飛ばす）。中心に戻ってからの保持を安静の基準にする
-                let j = i + 1;
-                while (j < segs.length && segs[j].phase === 2 && segs[j].mode === sg.mode && contiguous(j - 1, j)) j++;
-                if (j < segs.length && segs[j].phase === 3 && segs[j].mode === sg.mode && contiguous(j - 1, j)) {
-                    const b = segs[j];
-                    if (b.t_end_s - b.t_start_s >= T + C.HOLD_S * C.MIN_HOLD_FRAC) {
-                        row.base_mV = rmsAll(b.t_start_s + T + C.SETTLE_S, b.t_end_s);
-                        row.base_mV.forEach((v, c) => g.base[c].push(v));
+        // ---- 単純反復：完全なサイクルを探す ----
+        const sim = segs.filter((s) => (s.mode === 0 || s.mode === 1) && (s.phase === 1 || s.phase === 3));
+        for (let i = 0; i + 3 < sim.length; i++) {
+            const [a, b, c, d] = sim.slice(i, i + 4);
+            if (!(a.phase === 1 && a.direction === 'palmar' && b.phase === 3 && c.phase === 1 && c.direction === 'dorsal' && d.phase === 3)) continue;
+            if (!(near(a, b) && near(b, c) && near(c, d)) || a.mode !== d.mode) continue;
+            const p = paramAt(params, a.t_ms, false), q = paramAt(params, d.t_ms, false);
+            if (!p || !q || condKey(condOf(p)) !== condKey(condOf(q))) continue;   // サイクルの途中で条件が変わった回は使わない
+            const T1 = p.t1_s, T2 = p.t2_s;
+            if (!(T1 > 0 && T2 > 0)) continue;
+            const dur = (s) => s.t_end_s - s.t_start_s, need = (T) => T + C.HOLD_S - C.CYCLE_TOL_S;
+            if (dur(a) < need(T1) || dur(b) < need(T1) || dur(c) < need(T2) || dur(d) < need(T2)) continue;   // 途中までの区間（記録の端など）
+            const st = { 1: { palmar: a.t_start_s, dorsal: c.t_start_s }, 3: { palmar: b.t_start_s, dorsal: d.t_start_s } };
+            const wins = SECTIONS.map(([, , dir, ph, kind]) => {
+                const T = dir === 'palmar' ? T1 : T2, s0 = st[ph][dir];
+                return kind === 'move' ? [s0, s0 + T] : [s0 + T, s0 + T + C.HOLD_S];
+            });
+            // 端で保持中のトルク（絶対値の平均）と到達角度（往路の間で最も端）
+            const hold = (j) => { const k = devIn(wins[j][0], wins[j][1]); return k.length ? k.reduce((s, x) => s + Math.abs(dev.torque[x]), 0) / k.length : null; };
+            const reach = (s, f) => { const k = devIn(s.t_start_s, s.t_end_s); return k.length ? f(...k.map((x) => dev.pos[x])) : null; };
+            getG(condOf(p), 'simple').cycles.push({
+                t_s: a.t_start_s, cycle: a.cycle, wins,
+                sec: wins.map(([t0, t1]) => chans.map((_, ch) => ENV.mean(ch, t0, t1))),
+                torque: { palmar: hold(1), dorsal: hold(5) }, angle: { palmar: reach(a, Math.min), dorsal: reach(c, Math.max) },
+            });
+            i += 3;   // 次のサイクルへ
+        }
+        // ---- アシスト（参考）：伸張(2) → 保持(3) → 復帰(4) がそろった回 ----
+        const asg = segs.filter((s) => s.mode === 2);
+        for (let i = 0; i + 2 < asg.length; i++) {
+            const [a, b, c] = asg.slice(i, i + 3);
+            if (a.phase !== 2 || b.phase !== 3 || c.phase !== 4 || !near(a, b) || !near(b, c)) continue;
+            const p = paramAt(params, a.t_ms, true);
+            getG(condOf(p) || { mode: 'assist' }, 'assist').cycles.push({ t_s: a.t_start_s, t0: a.t_start_s, t1: c.t_end_s, direction: a.direction });
+            i += 2;
+        }
+
+        // 1 往復の平均波形（区間ごとに 50ms の刻み。区間の長さは最初の回の値＝条件が同じなので回によらない）
+        function waveOf(g) {
+            const c0 = g.cycles[0];
+            const secs = SECTIONS.map(([id], j) => ({ id, n_bins: Math.max(1, Math.round((c0.wins[j][1] - c0.wins[j][0]) / C.BIN_S)) }));
+            let nb = 0;
+            for (const s of secs) { s.start_s = r3(nb * C.BIN_S); nb += s.n_bins; }
+            const per = chans.map(() => []), ang = [];
+            for (const cy of g.cycles) {
+                const rows = chans.map(() => new Array(nb).fill(null)), ar = new Array(nb).fill(null);
+                let b = 0;
+                secs.forEach((s, j) => {
+                    for (let k = 0; k < s.n_bins; k++, b++) {
+                        const u0 = cy.wins[j][0] + k * C.BIN_S, u1 = u0 + C.BIN_S;
+                        chans.forEach((_, ch) => { rows[ch][b] = ENV.mean(ch, u0, u1); });
+                        ar[b] = interp((u0 + u1) / 2, tDev, dev.pos);
                     }
-                }
-                g.cycles.push(row);
+                });
+                chans.forEach((_, ch) => per[ch].push(rows[ch]));
+                ang.push(ar);
             }
-            // ---- アシスト（参考）：伸張（S2）と続く保持（S3）。安静の基準は待機（S0） ----
-            if (assist && sg.phase === 2 && sg.direction) {
-                const p = paramAt(params, sg.t_ms, true);
-                const g = getG(condOf(p) || { mode: 'assist' });
-                const row = { t_s: sg.t_start_s, cycle: sg.cycle, direction: sg.direction,
-                              move_mV: rmsAll(sg.t_start_s, sg.t_end_s), hold_mV: chans.map(() => null), base_mV: chans.map(() => null),
-                              torque_hold_mNm: null, angle_deg: null };
-                const j = i + 1;
-                if (j < segs.length && segs[j].phase === 3 && segs[j].mode === 2 && contiguous(i, j)) {
-                    const h = segs[j];
-                    row.hold_mV = rmsAll(h.t_start_s + C.SETTLE_S, h.t_end_s);
-                    const hd = devIn(h.t_start_s + C.SETTLE_S, h.t_end_s), pd = devIn(sg.t_start_s, h.t_end_s);
-                    row.torque_hold_mNm = hd.length ? hd.reduce((a, k) => a + Math.abs(dev.torque[k]), 0) / hd.length : null;
-                    row.angle_deg = pd.length ? (sg.direction === 'palmar' ? Math.min(...pd.map((k) => dev.pos[k])) : Math.max(...pd.map((k) => dev.pos[k]))) : null;
-                }
-                g.cycles.push(row);
-            }
-            if (assist && sg.phase === 0) {
-                const p = paramAt(params, sg.t_ms, true);
-                const g = getG(condOf(p) || { mode: 'assist' });
-                rmsAll(sg.t_start_s + C.ASSIST_WAIT_SKIP_S, sg.t_end_s).forEach((v, c) => g.base[c].push(v));
-            }
+            const col = (mat, b) => mat.map((r) => r[b]).filter((x) => x !== null && Number.isFinite(x)).sort((x, y) => x - y);
+            const stat = (mat, f) => Array.from({ length: nb }, (_, b) => { const v = col(mat, b); return v.length ? f(v) : null; });
+            const avg = (v) => v.reduce((p, q) => p + q, 0) / v.length;
+            return {
+                bin_s: C.BIN_S, n_bins: nb, sections: secs,
+                angle_deg: stat(ang, avg).map((v) => (v === null ? null : Math.round(v * 100) / 100)),
+                ch: chans.map((cc, ch) => ({ column: cc.column,
+                    mean_uV: stat(per[ch], avg).map(uV), p25_uV: stat(per[ch], (v) => quantileSorted(v, 0.25)).map(uV), p75_uV: stat(per[ch], (v) => quantileSorted(v, 0.75)).map(uV) })),
+            };
         }
 
         // ---- 条件ごとにまとめる ----
         const out = [];
         for (const g of groups.values()) {
             if (!g.cycles.length) continue;
-            const baseMed = g.base.map((a) => { const s = summary(a); return s ? s.median : null; });
-            const dirs = {};
-            for (const d of ['palmar', 'dorsal']) {
-                const rows = g.cycles.filter((r) => r.direction === d);
-                if (!rows.length) continue;
-                const channels = chans.map((ch, c) => {
-                    const mv = rows.map((r) => r.move_mV[c]), hv = rows.map((r) => r.hold_mV[c]);
-                    const b = baseMed[c];
-                    const ratio = (arr) => (b ? summary(arr.map((v) => (v === null ? null : v / b))) : null);
-                    const uv = (arr) => { const s2 = summary(arr); return s2 ? { median: s2.median * 1000, p25: s2.p25 * 1000, p75: s2.p75 * 1000, n: s2.n } : null; };
-                    return { column: ch.column, name: ch.name, role: ch.role || '', stretched: (ch.role || '') === STRETCHED_ROLE[d],
-                             shortened: (ch.role || '') === SHORTENED_ROLE[d],
-                             move_uV: uv(mv), hold_uV: uv(hv), move_ratio: ratio(mv), hold_ratio: ratio(hv) };
-                });
-                dirs[d] = { n: rows.length, channels,
-                            torque_hold_mNm: summary(rows.map((r) => r.torque_hold_mNm)),
-                            angle_deg: summary(rows.map((r) => r.angle_deg)) };
+            const o = { key: g.key, cond: g.cond, mode: g.mode, n_cycles: g.cycles.length };
+            const pools = chans.map(() => []);
+            if (g.mode === 'simple') {
+                for (const cy of g.cycles) for (const [t0, t1] of cy.wins) chans.forEach((_, ch) => ENV.collect(ch, t0, t1, pools[ch]));
+                const c0 = g.cycles[0];
+                o.sections = SECTIONS.map(([id, label, direction, , kind], j) => ({
+                    id, label, direction, kind, dur_s: r3(c0.wins[j][1] - c0.wins[j][0]),
+                    ch: chans.map((cc, ch) => { const v = g.cycles.map((cy) => cy.sec[j][ch]).filter((x) => x !== null); return { column: cc.column, mean_uV: uV(meanOf(v)), n: v.length }; }),
+                }));
+                o.torque_hold_mNm = { palmar: r3(meanOf(g.cycles.map((c) => c.torque.palmar))), dorsal: r3(meanOf(g.cycles.map((c) => c.torque.dorsal))) };
+                o.angle_deg = { palmar: r3(meanOf(g.cycles.map((c) => c.angle.palmar))), dorsal: r3(meanOf(g.cycles.map((c) => c.angle.dorsal))) };
+                o.wave = waveOf(g);
+                o.cycles = g.cycles.map((cy) => ({ t_s: r3(cy.t_s), cycle: cy.cycle, section_uV: cy.sec.map((r) => r.map(uV)) }));
+            } else {
+                const t0 = g.cycles[0].t0, t1 = g.cycles[g.cycles.length - 1].t1;
+                o.span_s = [r3(t0), r3(t1)];
+                const stp = [0, 1, 2, 3, 4].map(() => chans.map(() => []));
+                for (const s of asg) {
+                    if (s.t_start_s < t0 || s.t_start_s >= t1) continue;
+                    chans.forEach((_, ch) => { const a = []; ENV.collect(ch, s.t_start_s, s.t_end_s, a); for (const v of a) { pools[ch].push(v); if (stp[s.phase]) stp[s.phase][ch].push(v); } });
+                }
+                o.states = [0, 1, 2, 3, 4].map((ph) => ({ phase: ph, label: PHASE_NAMES[2][ph],
+                    ch: chans.map((cc, ch) => ({ column: cc.column, mean_uV: uV(meanOf(stp[ph][ch])), n_samples: stp[ph][ch].length })) }));
+                o.cycles = g.cycles.map((cy) => ({ t_s: r3(cy.t_s), direction: cy.direction }));
             }
-            out.push({
-                key: g.key, cond: g.cond, mode: g.cond ? g.cond.mode : '',
-                base_uV: chans.map((ch, c) => ({ column: ch.column, median: baseMed[c] === null ? null : baseMed[c] * 1000, n: g.base[c].filter((v) => v !== null).length })),
-                dirs,
-                cycles: g.cycles.map((r) => ({ t_s: r.t_s, cycle: r.cycle, direction: r.direction,
-                    move_uV: r.move_mV.map((v) => (v === null ? null : v * 1000)), hold_uV: r.hold_mV.map((v) => (v === null ? null : v * 1000)),
-                    base_uV: r.base_mV.map((v) => (v === null ? null : v * 1000)), torque_hold_mNm: r.torque_hold_mNm, angle_deg: r.angle_deg })),
-            });
+            o.session = chans.map((cc, ch) => ({ column: cc.column, name: cc.name || '', role: cc.role || '',
+                mean_uV: uV(meanOf(pools[ch])), p95_uV: uV(p95Of(pools[ch])), n_samples: pools[ch].length }));
+            out.push(o);
         }
-        // 主な結果：単純反復のうち回数の最も多い条件（なければアシスト）
-        const score = (g) => (g.mode === 'simple' ? 1e6 : 0) + g.cycles.length;
+        // 主な結果：単純反復のうちサイクルの最も多い条件（なければアシスト）
+        const score = (g) => (g.mode === 'simple' ? 1e6 : 0) + g.n_cycles;
         let main = -1;
         out.forEach((g, k) => { if (main < 0 || score(g) > score(out[main])) main = k; });
         return {
-            version: 2,
-            definition: '向きごとに、伸ばされる側の筋（伸張側：掌屈→伸筋、背屈→屈筋）と短くなる側の筋（短縮側：掌屈→屈筋、背屈→伸筋）の、移動中と端点保持中の筋電 RMS を、安静時（中心で保持中。アシストは待機中）の RMS の中央値で割った比。回ごとの値の中央値',
-            settings: { settle_s: C.SETTLE_S, min_win_s: C.MIN_WIN_S, min_valid_frac: C.MIN_VALID_FRAC, hold_s: C.HOLD_S, min_hold_frac: C.MIN_HOLD_FRAC, assist_wait_skip_s: C.ASSIST_WAIT_SKIP_S },
+            version: 3,
+            definition: '筋電（20〜450Hz・電源の周波数とその倍数を除去）の 200ms RMS 包絡線［µV］。単純反復は完全なサイクル（8 区間がそろった 1 往復）だけを使い、' +
+                        '記録全体＝その間の包絡線の全サンプルの平均と 95% 点、区間＝サイクルごとの区間内の平均をサイクルの間で平均、' +
+                        '平均波形＝包絡線を 50ms ごとに平均してからサイクルの間で平均。アシストは参考（伸張→保持→復帰がそろった回の範囲）',
+            settings: { env_win_ms: C.ENV_WIN_MS, bin_s: C.BIN_S, hold_s: C.HOLD_S, cycle_tol_s: C.CYCLE_TOL_S, min_valid_frac: C.MIN_VALID_FRAC },
             groups: out, main,
         };
     }
 
-    return { analyze, C, PHASE_NAMES, STRETCHED_ROLE, SHORTENED_ROLE, summary, condKey };
+    return { analyze, C, PHASE_NAMES, SECTIONS, summary, condKey };
 })();
 // ==ANALYSIS-END==
 
@@ -1552,6 +1666,11 @@ const EMGAN = (function () {
     let btAcq = false;                  // BITalino が計測中か
     let parser = null, rec = null, btFirstArrival = null;
     let chList = [], chNames = [], chRoles = [];
+    // 信号の確認（準備の画面。BITalino のデータを受けて波形に出すだけで、記録しない）。
+    // 記録の入れ物（rec・parser・chList。保存に使う）とは別に持つ＝前の記録をまだ保存していなくても壊さない
+    let previewing = false, pvBusy = false;
+    // 波形の表示の元：{ chList, chNames（BITalino の並び）, parser, chunkT, chunkLastIdx（届いた時刻とその時の番号）, t0（時刻の 0 の performance.now）, dev（デバイスの角度・トルクも出すか） }
+    let disp = null;
 
     // チャンネル選択欄：使うか・筋の役割（屈筋／伸筋。レポートで「伸ばされる側の筋」を決めるのに使う）・筋の名前。
     // 既定は A1＝屈筋・A2＝伸筋。設定はこの端末のブラウザに覚えておく
@@ -1651,6 +1770,7 @@ const EMGAN = (function () {
     async function btDisconnect() {
         try { if (btAcq) { await btWriter.write(Uint8Array.of(0x00)); btAcq = false; } } catch (_) {}
         btMode = 'discard';
+        if (previewing) { previewing = false; disp = null; }
         const p = btPort; btPort = null;
         try { if (btReader) await btReader.cancel(); } catch (_) {}
         try { if (btWriter) { btWriter.releaseLock(); btWriter = null; } } catch (_) {}
@@ -1658,6 +1778,54 @@ const EMGAN = (function () {
         try { if (p) await p.close(); } catch (e) { elog('BITalino：閉じるときのエラー: ' + e.message, 'error'); }
         btConnLabel = ['未接続', '']; btStalled = false;
         setBtConn('未接続'); refreshButtons(); elog('BITalino を切断した');
+    }
+
+    // ---- 信号の確認（準備の画面で、記録せずに波形だけ見る。電極の貼り具合の確認用） ----
+    async function pvStart() {
+        if (!btPort || btAcq || recording || previewing || pvBusy) return;
+        const chs = selectedChannels();
+        if (chs.length === 0) { showNeed('BITalino のチャンネルを選んでください'); return; }
+        pvBusy = true; refreshButtons();
+        try {
+            btMode = 'discard';
+            await btSendByte((RATE_CODE[RATE] << 6) | 0x03);              // 記録と同じ設定（py:202）
+            let cmd = 0x01;
+            for (const i of chs) cmd |= 1 << (2 + i);                     // py:205-207
+            const p = new FrameParser(chs.length, (idx, seq, dig, vals, arrival, gap) => {
+                for (let g = gap; g >= 1; g--) pushDisplay(idx - g, null);
+                pushDisplay(idx, vals);
+            });
+            disp = { chList: chs, chNames: chs.map((i) => $(`emgChn${i}`).value.trim()), parser: p, chunkT: [], chunkLastIdx: [], t0: performance.now(), dev: false };
+            displayInit(chs.length);
+            await sleep(100);
+            btLastArrival = performance.now(); btStalled = false;
+            previewing = true; btMode = 'frames';
+            await btWriter.write(Uint8Array.of(cmd)); btAcq = true;
+        } catch (e) {
+            elog('信号の確認を始められない: ' + e.message, 'error');
+            previewing = false; disp = null; btMode = 'discard';
+        } finally { pvBusy = false; refreshButtons(); setCanvasHeight(); }
+        if (previewing && (!viewOn || emgScreen !== 'setup')) pvStop();   // 始めている間に準備の画面を離れていたら止める
+    }
+    // 信号の確認をやめる。止めている途中で呼ばれたら、同じ止め終わりを待つ（記録開始はこれを待ってから BITalino に指示する。
+    // 待たないと、止め終わりの処理が始まったばかりの記録の受信まで止めてしまう）
+    let pvStopP = null;
+    function pvStop() {
+        if (pvStopP) return pvStopP;
+        if (!previewing) return Promise.resolve();
+        pvStopP = (async () => {
+            pvBusy = true; refreshButtons();
+            try {
+                if (btAcq) { try { await btWriter.write(Uint8Array.of(0x00)); } catch (_) { /* 切断済みなど */ } }   // fw uart.c:127
+                await sleep(300);                                        // 送信途中のフレームを受け切る（表示に入るだけ）
+            } finally {
+                previewing = false; disp = null;
+                if (!recording) { btMode = 'discard'; btAcq = false; }
+                if (btStalled) { btStalled = false; if (btPort) setBtConn(...btConnLabel); }
+                pvBusy = false; pvStopP = null; refreshButtons(); setCanvasHeight();
+            }
+        })();
+        return pvStopP;
     }
 
     // ---- 記録の入れ物（大きな配列をブロックに分けて持つ） ----
@@ -1692,7 +1860,7 @@ const EMGAN = (function () {
     // サンプル番号 i の値を表示用バッファに入れる（vals が null なら取りこぼし。0 として扱う）
     function pushDisplay(i, vals) {
         const k = i % ringLen, kOld = (i - rmsWin) % ringLen, a = 1 / RATE;
-        for (let c = 0; c < chList.length; c++) {
+        for (let c = 0; c < disp.chList.length; c++) {
             let x = 0;
             if (vals) {
                 const v = emgMv(vals[c], c >= 4 ? 6 : 10);   // 6bit になるのは並びの位置で 5・6 番目（fw live.c:105-109）
@@ -1716,8 +1884,17 @@ const EMGAN = (function () {
     }
     // 受け取ったバイト列を解読する
     function onBtChunk(value, arrival) {
-        if (btFirstArrival === null) btFirstArrival = arrival;
         btLastArrival = arrival;
+        if (previewing) {                // 信号の確認：表示だけ（記録の入れ物には触れない）
+            if (!disp) return;
+            const n = disp.parser.push(value, arrival);
+            if (n > 0) {
+                disp.chunkT.push(arrival - disp.t0); disp.chunkLastIdx.push(disp.parser.index);
+                if (disp.chunkT.length > 40000) { disp.chunkT.splice(0, 20000); disp.chunkLastIdx.splice(0, 20000); }   // 長く確認していても増え続けない
+            }
+            return;
+        }
+        if (btFirstArrival === null) btFirstArrival = arrival;
         const got = parser.push(value, arrival);
         if (got > 0) { rec.chunkT.push(arrival - recStartPc); rec.chunkLastIdx.push(parser.index); }
     }
@@ -1810,7 +1987,8 @@ const EMGAN = (function () {
         $('emgSection').classList.toggle('hidden', !on);
         document.body.classList.toggle('emg-view', on);   // 広い画面では筋電測定の画面だけ横幅を広げる
         // カメラは画面を移っても止めない（条件を変えて戻るたびに入れ直さなくてよいように）。止めるのは OFF ボタン
-        if (on) { if (!camStream) camFill(); refreshTrend(); }
+        if (on) { if (!camStream) camFill(); refreshTrend(); showScreen(recording ? 'rec' : emgScreen); }   // 記録中なら記録中の画面、そうでなければ前に見ていた画面
+        else if (previewing) pvStop();                    // 他の画面に移ったら信号の確認はやめる（記録は続ける）
         refreshNow();
         devSync();
     };
@@ -1928,6 +2106,8 @@ const EMGAN = (function () {
         btUsed = !!btPort; devUsed = !!devNotifyChar;
         if (!btUsed && !devUsed) { elog('BITalino も、送り返しに対応したデバイスもつながっていません', 'error'); return; }
         await dirEnsure();                // 保存先フォルダの許可（切れていれば頼み直す。ボタンを押した直後でないと頼めない）
+        await pvStop();                   // 信号の確認をやめ終わってから記録を始める（やめている途中なら、その終わりを待つ）
+        if (pvBusy) { elog('信号の確認の開始・停止の途中です。少し待ってから記録を開始してください', 'error'); return; }
         let cmd = 0;
         recSubject = $('emgSubject').value.trim();
         try { localStorage.setItem(SUBJ_STORE, recSubject); } catch (_) { /* 無視 */ }
@@ -1944,13 +2124,15 @@ const EMGAN = (function () {
             for (const i of chList) cmd |= 1 << (2 + i);                  // py:205-207
             parser = new FrameParser(chList.length, onBtFrame);
             rec = new Recorder(chList.length);
-            displayInit(chList.length);
             btFirstArrival = null;
             await sleep(100);
         } else { parser = null; rec = null; ring = null; }
         devRows = []; devParams = []; devEvents = []; devRtc = []; devOther = []; devResetStats();
         stallMax = 0;
         recStartPc = performance.now(); recStartDate = new Date();
+        disp = btUsed ? { chList, chNames, parser, chunkT: rec.chunkT, chunkLastIdx: rec.chunkLastIdx, t0: recStartPc, dev: devUsed }
+                      : { chList: [], chNames: [], parser: null, chunkT: [], chunkLastIdx: [], t0: recStartPc, dev: devUsed };
+        if (btUsed) displayInit(chList.length);
         recording = true; unsaved = true; lastSaved = null;
         if (btUsed) { btMode = 'frames'; await btWriter.write(Uint8Array.of(cmd)); btAcq = true; }
         camRecStart();                    // カメラが ON なら動画も撮る
@@ -1963,14 +2145,18 @@ const EMGAN = (function () {
             await devSync();
             if (!devNotifying) { devUsed = false; elog('デバイスの送り返しを受けられない（BITalino だけ記録する）', 'error'); }
         }
-        refreshButtons(); setCanvasHeight();
+        disp.dev = devUsed;
+        refreshButtons(); setCanvasHeight(); refreshStats();
         elog(`記録開始：` + (recSubject ? `被験者 ${recSubject}、` : '') + (btUsed ? `BITalino ${chList.map((i) => 'A' + (i + 1)).join(',')}` : 'BITalino なし') +
              `、デバイス ${devUsed ? 'あり' : 'なし'}、動画 ${camUsed ? 'あり' : 'なし'}`, 'success');
     }
 
     async function stopRec() {
+        if (!recording) return;
         recording = false;
         recStopRel = performance.now() - recStartPc;
+        $('saveState').classList.remove('err'); $('saveState').textContent = '記録を終了しています…';
+        showScreen('report');             // 停止したら結果の画面へ（解析・保存はこの後に続けて行う）
         devSync();   // 筋電測定の画面を閉じていれば購読をやめる（開いていれば現在の動作の表示のため続ける）
         if (btAcq) {
             try { await btWriter.write(Uint8Array.of(0x00)); } catch (e) { elog('BITalino 停止エラー: ' + e.message, 'error'); }   // fw uart.c:127
@@ -1984,23 +2170,94 @@ const EMGAN = (function () {
         elog(`記録停止：` + (btUsed && parser ? `BITalino 受信 ${parser.frames}・取りこぼし ${parser.lost}` : 'BITalino なし') +
              (devUsed ? `、デバイス 受信 ${devStats.count}・取りこぼし ${devStats.lost}` : '') +
              (camUsed ? `、動画 ${camFrames.length} コマ` : '') + (dataDir ? '' : `。「保存」でファイルに残す`), 'success');
-        await runReport();                // 筋緊張の指標を計算して「結果」に出す
-        if (dataDir) await save();        // 保存先フォルダがあれば自動で保存する（保存したファイルが経過になる）
+        await runReport();                // 筋電の大きさを計算して「結果」に出す
+        if (dataDir) await save();        // 保存先フォルダがあれば自動で保存する（保存したファイルがこれまでの推移になる）
+        else $('saveState').textContent = '未保存（「保存」で保存）';
     }
+
+    // ================= 画面（準備 → 記録中 → 結果、これまでの推移） =================
+    // 'setup'（準備）| 'rec'（記録中）| 'report'（結果）| 'hist'（これまでの推移）
+    let emgScreen = 'setup';
+    function showScreen(s) {
+        if (recording) s = 'rec';                         // 記録中は必ず記録中の画面
+        if (s !== 'setup' && previewing) pvStop();        // 信号の確認は準備の画面だけ
+        const changed = s !== emgScreen;
+        emgScreen = s;
+        $('emgSection').dataset.scr = s;
+        for (const e of $('emgSection').querySelectorAll('[data-on]')) e.classList.toggle('scr-off', !e.dataset.on.split(' ').includes(s));
+        $('waveTitle').textContent = s === 'setup' ? '信号の確認' : '波形';
+        if (s !== 'setup') navArm();                      // 戻るボタンで、ページから出ずに 1 つ前の画面へ
+        if (s === 'hist') refreshTrend();
+        if (s === 'report' || s === 'hist') requestAnimationFrame(() => { drawTrend(); drawRepWave(); });   // 隠れている間は大きさが 0 なので、出してから描き直す
+        refreshButtons(); setCanvasHeight();
+        // 画面が替わったら、筋電測定の画面の先頭が見えるようにする（下までスクロールしていた場合）
+        if (changed && viewOn) { const r = $('emgSection').getBoundingClientRect(); if (r.top < 0) $('emgSection').scrollIntoView({ block: 'start' }); }
+    }
+    // 準備の画面の「記録開始」：記録中の画面に移って記録を始める（始められなければ準備に戻る）
+    async function goRec() {
+        if (recording || saving) return;
+        showNeed('');
+        const need = needText();
+        if (need) { showNeed(need); return; }
+        lastSetup = { bt: !!btPort, dev: !!devNotifyChar, cam: !!camStream };
+        showScreen('rec');                // 記録開始の前に移る（showScreen は記録中でなければ rec を出せる）
+        try { await startRec(); } finally { if (!recording) showScreen('setup'); }
+    }
+    // 結果の画面の「もう一度記録」：準備のときと同じ機器がつながっていれば、そのまま記録を始める。切れていれば準備に戻して知らせる
+    let lastSetup = null;   // 直近に記録を始めたときにつないでいた機器
+    async function goAgain() {
+        if (recording || saving) return;
+        const miss = [];
+        if (lastSetup) {
+            if (lastSetup.bt && !btPort) miss.push('BITalino');
+            if (lastSetup.dev && !devNotifyChar) miss.push('デバイス');
+            if (lastSetup.cam && !camStream) miss.push('カメラ');
+        }
+        if (miss.length) { showScreen('setup'); showNeed(`${miss.join('・')}の接続が切れています。つなぎ直してから「記録開始」を押してください`); return; }
+        await goRec();
+    }
+    // 記録を始められない理由（無ければ ''）
+    function needText() {
+        if (!btPort && !devNotifyChar) return 'BITalino かデバイスを接続してください';
+        if (btPort && selectedChannels().length === 0) return 'BITalino のチャンネルを選んでください';
+        return '';
+    }
+    // 「記録開始」の下に出す知らせ（needSticky は「もう一度記録」で機器が切れていたときなど、次に記録開始を押すまで残す）
+    let needSticky = '';
+    function showNeed(t) { needSticky = t; $('startNeed').textContent = t || needText(); }
+
+    // 戻る操作（Android の戻るボタン・ブラウザの戻る）：ページから出ずに 1 つ前の画面へ戻す。
+    // 準備以外の画面に移ったときに履歴を 1 つ足しておき、戻る操作でそれが消えたら画面を戻す（記録中は戻らない）
+    let navArmed = false;
+    function navArm() { if (!navArmed) { history.pushState({ emgNav: 1 }, ''); navArmed = true; } }
+    window.addEventListener('popstate', () => {
+        if (!navArmed) return;
+        navArmed = false;
+        if (recording) { elog('記録中は戻れません（「記録を終了」で終えてから）', 'error'); navArm(); return; }
+        if (viewOn && (emgScreen === 'report' || emgScreen === 'hist')) { showScreen('setup'); return; }
+        history.back();                   // 準備の画面などでは、ふつうの「戻る」として扱う
+    });
 
     function refreshButtons() {
         const bt = !!btPort, dn = !!devNotifyChar;
         $('emgBtConnect').disabled = bt;
-        $('emgBtDisconnect').disabled = !bt || recording;
-        $('emgStart').disabled = recording || saving || (!bt && !dn);   // 保存・削除の途中は次の記録を始めない
+        $('emgBtDisconnect').disabled = !bt || recording || pvBusy;
+        $('emgStart').disabled = recording || saving || pvBusy || (!bt && !dn);   // 保存・削除の途中は次の記録を始めない
+        $('emgAgain').disabled = recording || saving || pvBusy;
         $('emgStop').disabled = !recording;
+        $('pvToggle').disabled = !bt || recording || pvBusy;
+        $('pvToggle').textContent = previewing ? '確認をやめる' : '信号を確認';
+        $('emgWave').classList.toggle('hidden', !(recording || previewing));   // 波形は記録中・確認中だけ
+        $('startNeed').textContent = needSticky || needText();
+        $('camCard').classList.toggle('hidden', emgScreen === 'rec' && !camStream);   // 記録中の画面：カメラを使っていなければ欄ごと出さない
         $('emgSave').disabled = recording || saving || !((rec && rec.count > 0) || devRows.length > 0);
         $('emgSave').classList.toggle('hidden', !!dataDir);     // 保存先フォルダがあれば停止時に自動で保存するので「保存」は出さない
         $('emgDelete').classList.toggle('hidden', !lastSaved);  // 自動で保存した直後の記録だけ消せる
         $('emgDelete').disabled = recording || saving;
         $('dirPick').disabled = recording || saving;
         $('dirAllow').disabled = recording || saving;
-        for (let i = 0; i < 6; i++) { $(`emgCh${i}`).disabled = recording; $(`emgChn${i}`).disabled = recording; $(`emgChr${i}`).disabled = recording; }
+        const chLock = recording || previewing || pvBusy;      // 記録中・信号の確認中はチャンネルを変えない
+        for (let i = 0; i < 6; i++) { $(`emgCh${i}`).disabled = chLock; $(`emgChn${i}`).disabled = chLock; $(`emgChr${i}`).disabled = chLock; }
         $('emgSubject').disabled = recording;
         $('camSelect').disabled = recording || camBusy;      // 記録中はカメラを切り替えない
         $('camToggle').disabled = recording || camBusy || (!camStream && !$('camSelect').value);
@@ -2011,28 +2268,36 @@ const EMGAN = (function () {
     // ================= 経過時間の表示（1 秒ごと） =================
     // 受信数・取りこぼし等の集計は画面には出さず、保存時に meta.json に残す（devSummary・parser）
     function refreshStats() {
-        if (!recording) return;
         const now = performance.now();
-        const sec = Math.floor((now - recStartPc) / 1000);
-        $('emgElapsed').textContent = sec;
-        $('emgRecBadge').textContent = `● ${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
-        // BITalino のデータの途絶（Android では切断の通知が来ないため、ここで気づく）。届き始めたら表示を戻す
-        if (btUsed && btAcq) {
+        // BITalino のデータの途絶（記録中・信号の確認中。Android では切断の通知が来ないため、ここで気づく）。届き始めたら表示を戻す
+        if (btAcq) {
             const stalled = now - btLastArrival > BT_STALL_MS;
             if (stalled && !btStalled) { btStalled = true; setBtConn('受信途絶', 'ng'); elog('BITalino のデータが届いていない（電源・距離・電池を確認）', 'error'); }
             else if (!stalled && btStalled) { btStalled = false; setBtConn(...btConnLabel); elog('BITalino の受信が戻った'); }
         }
+        if (!recording) return;
+        const sec = Math.floor((now - recStartPc) / 1000);
+        const mmss = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+        $('recTime').textContent = mmss;
+        $('emgRecBadge').textContent = `● ${mmss}`;
+        // 記録中の画面：何を記録しているか（BITalino の途絶はここにも赤で出す）
+        const st = $('recState'); st.textContent = '';
+        const item = (name, ok, text) => { const s = el('span'); s.append(`${name} `, el('b', ok ? 'ok' : 'ng', text)); st.appendChild(s); };
+        if (btUsed) item('BITalino', !btStalled, btStalled ? '受信途絶' : '受信中');
+        if (devUsed) item('デバイス', !!devNotifyChar, devNotifyChar ? '受信中' : '切断');
+        if (camUsed) item('動画', true, '記録中');
     }
 
     // ================= 波形の表示 =================
     const WIN_MS = 10000;               // 表示する長さ
     const LAG_MS = 300;                 // データが届くのを待つ分だけ遅らせて表示する
     const CH_COLORS = ['#2563eb', '#dc2626', '#059669', '#7c3aed', '#d97706', '#0891b2'];
-    function panelCount() { return (btUsed && ring ? chList.length + 1 : 0) + (devUsed ? 2 : 0); }
+    // 波形の段の数（BITalino のチャンネル＋RMS、デバイスの角度・トルク）。表示の元（disp）は記録中か信号の確認中だけある
+    function panelCount() { return disp ? (disp.parser && ring ? disp.chList.length + 1 : 0) + (disp.dev ? 2 : 0) : 0; }
     function setCanvasHeight() { $('emgWave').style.height = `${Math.max(2, panelCount()) * 75 + 22}px`; }
     // BITalino のサンプル番号 → PC の時刻の対応：直近 30 秒の「到着時刻 − 番号×周期」の最小値
     function btOffset(tNow) {
-        const T = rec.chunkT, I = rec.chunkLastIdx, per = 1000 / RATE;
+        const T = disp.chunkT, I = disp.chunkLastIdx, per = 1000 / RATE;
         let m = Infinity;
         for (let i = T.length - 1; i >= 0 && T[i] >= tNow - 30000; i--) m = Math.min(m, T[i] - I[i] * per);
         return m;
@@ -2054,8 +2319,8 @@ const EMGAN = (function () {
         g.setTransform(dpr, 0, 0, dpr, 0, 0);
         g.clearRect(0, 0, W, H);
         const np = panelCount();
-        if (np === 0 || recStartDate === null) return;
-        const tNow = recording ? performance.now() - recStartPc : recStopRel;
+        if (np === 0 || !(recording || previewing)) return;
+        const tNow = performance.now() - disp.t0;
         const tB = tNow - LAG_MS, tA = tB - WIN_MS;
         const ph = (H - 22) / np;
         const xOf = (t) => (t - tA) / WIN_MS * W;
@@ -2071,9 +2336,10 @@ const EMGAN = (function () {
             const x = xOf(s * 1000); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H - 22); g.stroke();
             g.fillStyle = '#616e7c'; g.font = '10px sans-serif'; g.fillText(`${s}s`, x + 2, H - 6);
         }
-        if (btUsed && ring && rec && parser && parser.index >= 0) {
+        if (disp.parser && ring && disp.parser.index >= 0) {
             const per = 1000 / RATE, off = btOffset(tNow);
-            const iMax = parser.index, iMin = Math.max(0, iMax - ringLen + 1);
+            const chList = disp.chList, chNames = disp.chNames;   // 表示しているチャンネル（記録中は記録の、確認中は確認の）
+            const iMax = disp.parser.index, iMin = Math.max(0, iMax - ringLen + 1);
             const idxAt = (t) => Math.floor((t - off) / per);
             const name = (c) => chNames[c] ? `A${chList[c] + 1}（${chNames[c]}）` : `A${chList[c] + 1}`;
             for (let c = 0; c < chList.length; c++, p++) {
@@ -2116,7 +2382,7 @@ const EMGAN = (function () {
             }
             p++;
         }
-        if (devUsed && devRows.length > 0) {
+        if (disp.dev && devRows.length > 0) {
             const off = devOffset(tNow);
             let j = devRows.length - 1;
             while (j > 0 && devRows[j].tMs + off > tA - 200) j--;
@@ -2168,7 +2434,6 @@ const EMGAN = (function () {
         return `単純反復　中心${degText(c.offsetAngle)}　掌屈 ${Number(c.t1_s).toFixed(1)}秒→${degText(c.a1_deg)} ${c.palmarPower}%　` +
                `背屈 ${Number(c.t2_s).toFixed(1)}秒→${degText(c.a2_deg)} ${c.dorsalPower}%`;
     }
-    const fmtX = (s) => (s && Number.isFinite(s.median) ? `×${s.median.toFixed(2)}` : '—');
     const fmtUv = (v) => (v === null || v === undefined || !Number.isFinite(v) ? '—' : v.toFixed(1));
     const guessRole = (nm) => (/屈筋/.test(nm) ? 'flex' : /伸筋/.test(nm) ? 'ext' : '');
 
@@ -2475,7 +2740,7 @@ const EMGAN = (function () {
     // 画面が裏に回ると自動で外れるので、戻ったときに付け直す
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && recording) wakeOn(); });
 
-    // ================= 記録停止後の解析（筋緊張の指標） =================
+    // ================= 記録停止後の解析（筋電の大きさ） =================
     let lastAnalysis = null;
     // 記録した生データを、解析（EMGAN.analyze）に渡す形にする
     function buildAnalysisInput() {
@@ -2521,6 +2786,7 @@ const EMGAN = (function () {
             if (lastAnalysis.report && lastAnalysis.report.main >= 0) {
                 entry = makeEntry(lastAnalysis.report, lastAnalysis.filter ? lastAnalysis.filter.mains_hz : null,
                                   recSubject, recStartDate.toISOString(), recBase());
+                trendFocus = entry.cond_key;   // これまでの推移は、この記録と同じ条件の回を中心に出す
                 if (recSubject) {
                     if (trendSubject !== recSubject) await refreshTrend();
                     // 前回＝同じ被験者・同じ条件の、この記録より前の回
@@ -2537,128 +2803,256 @@ const EMGAN = (function () {
         }
     }
     const ROLE_JA = { flex: '屈筋', ext: '伸筋' };
-    const SIDE_JA = { stretch: '伸張側', shorten: '短縮側' };
-    // 伸張側・短縮側の印（version 1 のレポートには shortened が無いので、役割から決める）
-    const isStretched = (c, d) => (c.stretched !== undefined ? !!c.stretched : (c.role || '') === EMGAN.STRETCHED_ROLE[d]);
-    const isShortened = (c, d) => (c.shortened !== undefined ? !!c.shortened : (c.role || '') === EMGAN.SHORTENED_ROLE[d]);
-    // 結果を描く：向きごとに、伸張側と短縮側の筋の「移動中」「保持」の安静時との比（大きな数字）と、μV・回数・前回の値
+    // チャンネルの見出し（例「屈筋 A1（橈側手根屈筋）」）
+    const chTitle = (c) => `${ROLE_JA[c.role] ? ROLE_JA[c.role] + ' ' : ''}${c.column}${c.name ? '（' + c.name + '）' : ''}`;
+    // 結果を描く：記録全体の値（筋ごとの平均・P95 [µV]）、1 往復の平均波形のグラフ、詳細（8 区間の平均・トルク・角度）
+    let repWave = null;   // 結果の平均波形（描き直し用）
     function renderReport(res, entry, prev) {
         const rp = res.report;
+        repWave = null;
         if (!rp) { showRep('筋電なし'); return; }
-        if (rp.main < 0) { showRep('集計できる区間なし'); return; }
+        if (rp.main < 0) { showRep('最後まで終えた往復がない（集計できない）'); return; }
         const body = $('repBody'); body.textContent = '';
-        const g = rp.groups[rp.main];
-        body.appendChild(el('div', 'rep-sub', condText(g.cond) + (g.mode === 'assist' ? '（参考）' : '')));
+        const g = rp.groups[rp.main], assist = g.mode === 'assist';
+        body.appendChild(el('div', 'rep-sub', `${condText(g.cond)}${assist ? '（参考）' : ''}　${assist ? '伸張' : '往復'} ${g.n_cycles} 回`));
+        // 記録全体（完全なサイクルの間）
         const grid = el('div', 'rep-grid');
         grid.style.marginTop = '8px';
-        const DIRS = [['dorsal', '背屈ストレッチ'], ['palmar', '掌屈ストレッチ']];
-        const base = (col) => { const b = g.base_uV.find((q) => q.column === col); return b ? b.median : null; };
-        for (const [d, title] of DIRS) {
-            const x = g.dirs[d];
-            if (!x) continue;
-            let tiles = [];
-            const s = x.channels.find((c) => isStretched(c, d)), h = x.channels.find((c) => isShortened(c, d));
-            if (s) tiles.push([s, 'stretch']);
-            if (h) tiles.push([h, 'shorten']);
-            if (!tiles.length) tiles = x.channels.map((c) => [c, null]);   // 屈筋／伸筋の指定がなければ、全チャンネルを出す
-            for (const [ch, side] of tiles) {
-                const tile = el('div', 'rep-tile');
-                const h4 = el('h4', '', `${title}：${ROLE_JA[ch.role] ? ROLE_JA[ch.role] + ' ' : ''}${ch.column}${ch.name ? '（' + ch.name + '）' : ''}`);
-                if (side) h4.appendChild(el('span', 'rep-tag', SIDE_JA[side]));
-                tile.appendChild(h4);
-                const nums = el('div', 'rep-nums');
-                for (const [lab, v] of [['移動中', ch.move_ratio], ['保持', ch.hold_ratio]]) {
-                    const w = el('div', 'rep-num');
-                    w.append(el('span', '', lab), el('b', '', fmtX(v)));
-                    nums.appendChild(w);
-                }
-                tile.appendChild(nums);
-                let sub = `${x.n}回　μV ${fmtUv(ch.move_uV && ch.move_uV.median)} / ${fmtUv(ch.hold_uV && ch.hold_uV.median)}（安静 ${fmtUv(base(ch.column))}）`;
-                const pd = prev && side && prev[d] ? prev[d][side] : null;
-                if (pd && pd.column === ch.column) {
-                    const dt = new Date(prev.start_iso);
-                    sub += `\n前回 ${dt.getMonth() + 1}/${dt.getDate()}　${fmtX(pd.move_ratio)} / ${fmtX(pd.hold_ratio)}`;
-                }
-                const sd = el('div', 'rep-sub', sub); sd.style.whiteSpace = 'pre-line';
-                tile.appendChild(sd);
-                grid.appendChild(tile);
+        for (const s of g.session) {
+            const tile = el('div', 'rep-tile');
+            tile.appendChild(el('h4', '', chTitle(s)));
+            const nums = el('div', 'rep-nums');
+            for (const [lab, v] of [['平均', s.mean_uV], ['P95', s.p95_uV]]) {
+                const w = el('div', 'rep-num'), b = el('b', '', fmtUv(v));
+                b.appendChild(el('small', '', ' µV'));
+                w.append(el('span', '', lab), b);
+                nums.appendChild(w);
             }
+            tile.appendChild(nums);
+            const ps = prev && prev.ch ? prev.ch.find((x) => x.column === s.column) : null;
+            if (ps) {
+                const dt = new Date(prev.start_iso);
+                tile.appendChild(el('div', 'rep-sub', `前回 ${dt.getMonth() + 1}/${dt.getDate()}　平均 ${fmtUv(ps.mean_uV)} / P95 ${fmtUv(ps.p95_uV)} µV`));
+            }
+            grid.appendChild(tile);
         }
         body.appendChild(grid);
-        if (!recSubject) body.appendChild(el('div', 'rep-sub', '被験者IDなし（経過には出ない）'));
-        // 詳細：すべての条件・向き・チャンネル
+        if (!recSubject) body.appendChild(el('div', 'rep-sub', '被験者IDなし（これまでの推移には出ない）'));
+        // 1 往復の平均波形
+        if (g.wave) {
+            body.appendChild(el('h4', 'rep-h', '1往復の平均'));
+            const wrap = el('div', 'trend-wrap');
+            const cv = el('canvas'); cv.id = 'repWave'; cv.tabIndex = 0;
+            cv.setAttribute('aria-label', '1往復の平均波形（角度と各筋の RMS 包絡線。帯は回の間の 25〜75%）');
+            const tip = el('div', 'viz-tip hidden'); tip.id = 'repWaveTip';
+            wrap.append(cv, tip);
+            body.appendChild(wrap);
+            repWave = { g, hover: -1, geom: null };
+            repWaveEvents(cv);
+            requestAnimationFrame(drawRepWave);
+        }
+        // 詳細：区間ごとの平均（アシストは状態ごと）、トルク・角度、ほかの条件
         const det = el('details');
         det.appendChild(el('summary', '', '詳細'));
-        const wrap = el('div', 'table-wrap'), tb = el('table', 'rep-table');
-        const hr = el('tr');
-        for (const t of ['条件', '向き', '筋', '回数', '移動中 μV', '保持 μV', '安静 μV', '移動中 比', '保持 比', '保持トルク mNm', '到達角度']) hr.appendChild(el('th', '', t));
-        tb.appendChild(hr);
-        rp.groups.forEach((gg, gi) => {
-            for (const [d, title] of DIRS) {
-                const x = gg.dirs[d];
-                if (!x) continue;
-                for (const ch of x.channels) {
-                    const b = gg.base_uV.find((q) => q.column === ch.column);
-                    const tr = el('tr');
-                    const side = isStretched(ch, d) ? '（伸張側）' : isShortened(ch, d) ? '（短縮側）' : '';
-                    const cells = [
-                        `${gi + 1}. ${gg.mode === 'assist' ? 'アシスト' : '単純反復'}`, title.replace('ストレッチ', ''),
-                        `${ch.column}${ROLE_JA[ch.role] ? ' ' + ROLE_JA[ch.role] : ''}${side}`, String(x.n),
-                        fmtUv(ch.move_uV && ch.move_uV.median), fmtUv(ch.hold_uV && ch.hold_uV.median), fmtUv(b && b.median),
-                        fmtX(ch.move_ratio), fmtX(ch.hold_ratio),
-                        x.torque_hold_mNm ? x.torque_hold_mNm.median.toFixed(0) : '—', x.angle_deg ? degText(+x.angle_deg.median.toFixed(1)) : '—',
-                    ];
-                    for (const c of cells) tr.appendChild(el('td', '', c));
-                    tb.appendChild(tr);
-                }
-            }
-        });
-        wrap.appendChild(tb); det.appendChild(wrap);
-        if (rp.groups.length > 1) {
-            const n = el('div', 'rep-sub', rp.groups.map((gg, gi) => `${gi + 1}. ${condText(gg.cond)}`).join('\n'));
-            n.style.whiteSpace = 'pre-line'; det.appendChild(n);
+        const table = (head, rows) => {
+            const wrap = el('div', 'table-wrap'), tb = el('table', 'rep-table'), hr = el('tr');
+            for (const t of head) hr.appendChild(el('th', '', t));
+            tb.appendChild(hr);
+            for (const r of rows) { const tr = el('tr'); for (const c of r) tr.appendChild(el('td', '', c)); tb.appendChild(tr); }
+            wrap.appendChild(tb); return wrap;
+        };
+        const chHead = g.session.map((s) => `${ROLE_JA[s.role] || ''} ${s.column} µV`.trim());
+        if (g.sections) {
+            det.appendChild(table(['区間', '秒', ...chHead], g.sections.map((s) => [s.label, String(s.dur_s), ...s.ch.map((c) => fmtUv(c.mean_uV))])));
+            const t = g.torque_hold_mNm || {}, a = g.angle_deg || {};
+            det.appendChild(table(['', '到達角度', '端で保持中のトルク mNm'], [
+                ['掌屈', a.palmar == null ? '—' : degText(+a.palmar.toFixed(1)), t.palmar == null ? '—' : t.palmar.toFixed(0)],
+                ['背屈', a.dorsal == null ? '—' : degText(+a.dorsal.toFixed(1)), t.dorsal == null ? '—' : t.dorsal.toFixed(0)],
+            ]));
+        } else if (g.states) {
+            det.appendChild(table(['状態', ...chHead], g.states.map((s) => [s.label, ...s.ch.map((c) => fmtUv(c.mean_uV))])));
         }
+        if (rp.groups.length > 1) {
+            det.appendChild(table(['条件', '回数', ...g.session.flatMap((s) => [`${s.column} 平均`, `${s.column} P95`])],
+                rp.groups.map((gg, gi) => [`${gi === rp.main ? '★' : ''}${condText(gg.cond)}${gg.mode === 'assist' ? '（参考）' : ''}`, String(gg.n_cycles),
+                    ...g.session.flatMap((s) => { const x = gg.session.find((q) => q.column === s.column) || {}; return [fmtUv(x.mean_uV), fmtUv(x.p95_uV)]; })])));
+        }
+        const mains = res.filter && res.filter.mains_hz;
+        det.appendChild(el('div', 'rep-sub', `筋電：20〜450Hz・電源 ${mains || '—'}Hz とその倍数を除去 → 200ms の RMS 包絡線。` +
+            (assist ? '伸張→保持→復帰がそろった回の範囲' : '最後まで終えた往復だけ（記録全体の値＝その間の平均と 95% 点、区間＝回ごとの平均をさらに平均）')));
         body.appendChild(det);
     }
 
-    // ================= 経過（被験者ごと） =================
-    // 1 回の記録の結果を、経過の 1 件にする（向きごとに、伸張側・短縮側の筋の値）。
+    // 1 往復の平均波形のグラフ：上に角度、下に筋ごとの包絡線（線＝平均、帯＝回の間の 25〜75%）。8 区間を薄い背景色で分ける
+    const SEC_BG = { move: '#edf3fa', hold: '#fbefe4', center: '#f1f2f4' };
+    const SEC_SHORT = ['行き', '端で保持', '戻り', '中心で保持', '行き', '端で保持', '戻り', '中心で保持'];
+    const SEC_SHORTER = ['行き', '端', '戻り', '中心', '行き', '端', '戻り', '中心'];   // 狭い画面用
+    const WAVE_COLOR = '#257de0';
+    function drawRepWave() {
+        const cv = $('repWave');
+        if (!repWave || !cv || cv.offsetParent === null) return;
+        const g = repWave.g, w = g.wave, NC = w.ch.length;
+        const TOP = 34, AH = 70, CH = 120, GAP = 22, XLAB = 22, L = 46, R = 12;
+        const H = TOP + AH + NC * (CH + GAP) + XLAB;
+        cv.style.height = `${H}px`;
+        const W = cv.clientWidth, dpr = window.devicePixelRatio || 1;
+        if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
+        if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
+        const c = cv.getContext('2d');
+        c.setTransform(dpr, 0, 0, dpr, 0, 0);
+        c.clearRect(0, 0, W, H);
+        const NB = w.n_bins, T = NB * w.bin_s;
+        const xOf = (t) => L + t / T * (W - L - R);
+        const panels = [[TOP, AH]];
+        for (let k = 0; k < NC; k++) panels.push([TOP + AH + GAP + k * (CH + GAP), CH]);
+        const bottom = panels[panels.length - 1][0] + CH;
+        // 区間の背景と名前（上に「掌屈」「背屈」、その下に区間）
+        c.font = '11px sans-serif'; c.textAlign = 'center';
+        w.sections.forEach((s, j) => {
+            const x0 = xOf(s.start_s), x1 = xOf(s.start_s + s.n_bins * w.bin_s);
+            const kind = SECTIONS_KIND[j];
+            c.fillStyle = SEC_BG[kind];
+            for (const [py, ph] of panels) c.fillRect(x0, py, x1 - x0, ph);
+            c.fillStyle = '#555';
+            const lab = [SEC_SHORT[j], SEC_SHORTER[j], SEC_SHORTER[j].slice(0, 1)].find((t) => c.measureText(t).width < x1 - x0 - 2) || '';
+            c.fillText(lab, (x0 + x1) / 2, TOP - 6);
+            if (j % 4 === 0) {
+                const xe = xOf(w.sections[j + 3].start_s + w.sections[j + 3].n_bins * w.bin_s);
+                c.font = 'bold 12px sans-serif'; c.fillStyle = '#333';
+                c.fillText(j === 0 ? '掌屈' : '背屈', (x0 + xe) / 2, TOP - 20);
+                c.font = '11px sans-serif';
+            }
+        });
+        // 区間の境目（細い線）
+        c.strokeStyle = '#ffffff'; c.lineWidth = 2;
+        for (const s of w.sections.slice(1)) { const x = xOf(s.start_s); for (const [py, ph] of panels) { c.beginPath(); c.moveTo(x, py); c.lineTo(x, py + ph); c.stroke(); } }
+        const xb = (b) => xOf((b + 0.5) * w.bin_s);
+        const line = (vals, yOf, col, lw) => {
+            c.strokeStyle = col; c.lineWidth = lw; c.beginPath(); let on = false;
+            vals.forEach((v, b) => { if (v === null) { on = false; return; } const x = xb(b), y = yOf(v); if (on) c.lineTo(x, y); else { c.moveTo(x, y); on = true; } });
+            c.stroke();
+        };
+        const yTicks = (py, ph, lo, hi, step, fmt) => {
+            c.textAlign = 'right'; c.font = '11px sans-serif';
+            for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) {
+                const y = py + ph - (v - lo) / (hi - lo) * ph;
+                c.strokeStyle = 'rgba(0,0,0,0.06)'; c.lineWidth = 1; c.beginPath(); c.moveTo(L, y); c.lineTo(W - R, y); c.stroke();
+                c.fillStyle = '#666'; c.fillText(fmt(v), L - 6, y + 4);
+            }
+            c.textAlign = 'left';
+        };
+        const nice = (span, n) => { const r = span / n, p = Math.pow(10, Math.floor(Math.log10(r))); return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= r) || 10 * p; };
+        // 角度
+        const av = w.angle_deg.filter((v) => v !== null);
+        let alo = Math.min(0, ...av), ahi = Math.max(0, ...av);
+        const ast = nice(ahi - alo || 10, 2); alo = Math.floor(alo / ast) * ast; ahi = Math.ceil(ahi / ast) * ast;
+        const ayOf = (v) => TOP + AH - (v - alo) / (ahi - alo) * AH;
+        yTicks(TOP, AH, alo, ahi, ast, (v) => `${v}°`);
+        line(w.angle_deg, ayOf, '#3e4c59', 1.5);
+        c.fillStyle = '#333'; c.font = 'bold 12px sans-serif'; c.fillText('角度', L + 4, TOP + 13);
+        // 筋ごと（全段で同じ目盛り）
+        let vmax = 1;
+        for (const ch of w.ch) for (const a of [ch.mean_uV, ch.p75_uV]) for (const v of a) if (v !== null && v > vmax) vmax = v;
+        const vst = nice(vmax * 1.05, 3), vhi = Math.ceil(vmax * 1.05 / vst) * vst;
+        w.ch.forEach((ch, k) => {
+            const [py] = panels[k + 1];
+            const yOf = (v) => py + CH - v / vhi * CH;
+            yTicks(py, CH, 0, vhi, vst, (v) => `${+v.toFixed(1)}`);
+            // 帯（25〜75%）
+            c.fillStyle = 'rgba(37,125,224,0.18)'; c.beginPath(); let on = false, back = [];
+            ch.p75_uV.forEach((v, b) => {
+                const lo = ch.p25_uV[b];
+                if (v === null || lo === null) { if (on) { for (const [x, y] of back.reverse()) c.lineTo(x, y); c.closePath(); } on = false; back = []; return; }
+                const x = xb(b);
+                if (on) c.lineTo(x, yOf(v)); else { c.moveTo(x, yOf(v)); on = true; }
+                back.push([x, yOf(lo)]);
+            });
+            if (on) { for (const [x, y] of back.reverse()) c.lineTo(x, y); c.closePath(); }
+            c.fill();
+            line(ch.mean_uV, yOf, WAVE_COLOR, 2);
+            const s = g.session.find((q) => q.column === ch.column) || ch;
+            c.fillStyle = '#333'; c.font = 'bold 12px sans-serif'; c.fillText(`${chTitle(s)}　µV`, L + 4, py - 6);
+        });
+        // 横軸（秒）
+        c.fillStyle = '#666'; c.font = '11px sans-serif'; c.textAlign = 'center';
+        const xst = nice(T, Math.max(2, Math.floor((W - L - R) / 70)));
+        for (let t = 0; t <= T + 1e-9; t += xst) c.fillText(`${+t.toFixed(1)}`, xOf(t), bottom + 15);
+        c.textAlign = 'right'; c.fillText('秒', W - R, bottom + 15); c.textAlign = 'left';
+        // 十字線
+        if (repWave.hover >= 0) {
+            const x = xb(repWave.hover);
+            c.strokeStyle = '#616e7c'; c.lineWidth = 1;
+            for (const [py, ph] of panels) { c.beginPath(); c.moveTo(x + 0.5, py); c.lineTo(x + 0.5, py + ph); c.stroke(); }
+        }
+        repWave.geom = { L, R, W, T, bins: NB };
+    }
+    const SECTIONS_KIND = ['move', 'hold', 'move', 'center', 'move', 'hold', 'move', 'center'];
+    // ツールチップ：区間・時刻・角度・各筋の値（値を先に、太字で）
+    function showRepWaveTip(b, px, py) {
+        const tip = $('repWaveTip');
+        if (!tip) return;
+        if (b < 0 || !repWave) { tip.classList.add('hidden'); return; }
+        const w = repWave.g.wave;
+        const j = w.sections.findIndex((s, k) => b >= Math.round(s.start_s / w.bin_s) && (k === w.sections.length - 1 || b < Math.round(w.sections[k + 1].start_s / w.bin_s)));
+        tip.textContent = '';
+        tip.appendChild(el('div', '', `${(EMGAN.SECTIONS[j] || [])[1] || ''}　${((b + 0.5) * w.bin_s).toFixed(2)} 秒`));
+        const a = w.angle_deg[b];
+        const ar = el('div'); ar.append(el('b', '', a === null ? '—' : degText(+a.toFixed(1))), ' 角度'); tip.appendChild(ar);
+        for (const ch of w.ch) {
+            const row = el('div'), s = repWave.g.session.find((q) => q.column === ch.column) || ch;
+            row.append(el('b', '', `${fmtUv(ch.mean_uV[b])} µV`), ` ${chTitle(s)}`);
+            tip.appendChild(row);
+        }
+        tip.classList.remove('hidden');
+        const wrap = tip.parentElement.getBoundingClientRect();
+        let left = px + 14; if (left + tip.offsetWidth > wrap.width) left = Math.max(0, px - tip.offsetWidth - 14);
+        let top = Math.max(0, py - 10); if (top + tip.offsetHeight > wrap.height) top = Math.max(0, wrap.height - tip.offsetHeight);
+        tip.style.left = `${left}px`; tip.style.top = `${top}px`;
+    }
+    function repWaveEvents(cv) {
+        const pick = (px) => {
+            const gm = repWave && repWave.geom;
+            if (!gm) return -1;
+            const t = (px - gm.L) / (gm.W - gm.L - gm.R) * gm.T;
+            return t < 0 || t > gm.T ? -1 : Math.min(gm.bins - 1, Math.floor(t / repWave.g.wave.bin_s));
+        };
+        cv.addEventListener('pointermove', (ev) => {
+            const r = cv.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top, b = pick(px);
+            if (b !== repWave.hover) { repWave.hover = b; drawRepWave(); }
+            showRepWaveTip(b, px, py);
+        });
+        const off = () => { if (repWave) { repWave.hover = -1; drawRepWave(); } showRepWaveTip(-1); };
+        cv.addEventListener('pointerleave', off);
+        cv.addEventListener('blur', off);
+        cv.addEventListener('keydown', (ev) => {   // キーボードでも左右で時刻を選べる
+            if (!repWave || (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight')) return;
+            const nb = repWave.g.wave.n_bins;
+            repWave.hover = repWave.hover < 0 ? 0 : Math.max(0, Math.min(nb - 1, repWave.hover + (ev.key === 'ArrowRight' ? 1 : -1)));
+            drawRepWave();
+            const gm = repWave.geom; if (gm) showRepWaveTip(repWave.hover, gm.L + (repWave.hover + 0.5) / nb * (gm.W - gm.L - gm.R), 40);
+            ev.preventDefault();
+        });
+    }
+
+    // ================= これまでの推移（被験者ごと） =================
+    // 1 回の記録の結果を、推移の 1 件にする（主な条件の、筋ごとの記録全体の平均・P95 と、8 区間の平均）。
     // 保存先フォルダでは meta.json の report から毎回作り直す（＝元データはフォルダのファイルだけ）
     function makeEntry(rp, mainsHz, subject, startIso, key) {
         const g = rp.groups[rp.main];
-        const base = (col) => { const b = g.base_uV.find((q) => q.column === col); return b ? b.median : null; };
-        const chEntry = (ch) => (ch ? { column: ch.column, name: ch.name || '', role: ch.role || '',
-            move_ratio: ch.move_ratio, hold_ratio: ch.hold_ratio,
-            move_uV: ch.move_uV ? ch.move_uV.median : null, hold_uV: ch.hold_uV ? ch.hold_uV.median : null, base_uV: base(ch.column) } : null);
-        const pick = (d) => {
-            const x = g.dirs[d];
-            if (!x) return null;
-            return { n: x.n, torque_hold_mNm: x.torque_hold_mNm ? x.torque_hold_mNm.median : null, angle_deg: x.angle_deg ? x.angle_deg.median : null,
-                     stretch: chEntry(x.channels.find((c) => isStretched(c, d))), shorten: chEntry(x.channels.find((c) => isShortened(c, d))) };
-        };
         return { key, subject, start_iso: startIso, start_local: new Date(startIso).toLocaleString(),
-                 mode: g.mode, cond: g.cond, cond_key: g.key, mains_hz: mainsHz,
-                 dorsal: pick('dorsal'), palmar: pick('palmar'), report_version: rp.version };
+                 mode: g.mode, cond: g.cond, cond_key: g.key, mains_hz: mainsHz, n_cycles: g.n_cycles,
+                 ch: g.session.map((s) => ({ column: s.column, name: s.name || '', role: s.role || '', mean_uV: s.mean_uV, p95_uV: s.p95_uV })),
+                 sections: g.sections ? g.sections.map((s) => ({ id: s.id, ch: s.ch.map((c) => ({ column: c.column, mean_uV: c.mean_uV })) })) : null,
+                 report_version: rp.version };
     }
-    // 保存した meta.json から経過の 1 件を作る（report が無い記録は null）
+    // 保存した meta.json から推移の 1 件を作る（report が無い記録・古い形式〔安静時との比、version 2 以前〕の記録は null）
     function entryFromMeta(meta, key) {
         const rp = meta && meta.report;
-        if (!rp || !Array.isArray(rp.groups) || !(rp.main >= 0) || !rp.groups[rp.main] || typeof meta.start_iso !== 'string') return null;
+        if (!rp || rp.version !== 3 || !Array.isArray(rp.groups) || !(rp.main >= 0) || !rp.groups[rp.main] || typeof meta.start_iso !== 'string') return null;
         return makeEntry(rp, rp.filter ? rp.filter.mains_hz : null, meta.subject_id || '', meta.start_iso, key);
     }
-    // 旧形式（ブラウザの中に残した伸張側だけの 1 件）を今の形にそろえる
-    function normEntry(e) {
-        const o = { ...e };
-        for (const d of ['dorsal', 'palmar']) {
-            const x = e[d];
-            if (x && !('stretch' in x)) {
-                o[d] = { n: x.n, torque_hold_mNm: x.torque_hold_mNm, angle_deg: x.angle_deg, shorten: null,
-                         stretch: x.column ? { column: x.column, name: x.name, role: x.role, move_ratio: x.move_ratio, hold_ratio: x.hold_ratio,
-                                               move_uV: x.move_uV, hold_uV: x.hold_uV, base_uV: x.base_uV } : null };
-            }
-        }
-        return o;
-    }
+    // ブラウザの中に残した 1 件：古い形式（安静時との比）は使わない
+    function normEntry(e) { return e && Array.isArray(e.ch) ? e : null; }
     const byStart = (p, q) => (p.start_iso < q.start_iso ? -1 : p.start_iso > q.start_iso ? 1 : 0);
 
     // ---- 保存先フォルダ（File System Access API。PC の Chrome・Edge、Android の Chrome 132 以降） ----
@@ -2810,8 +3204,11 @@ const EMGAN = (function () {
     }
 
     let trendAll = [], trendSubject = null, trendToken = 0;
-    let trendEntries = [], trendHover = -1, trendGeom = null;
-    // 経過の欄を、入力中の被験者IDで描き直す
+    let trendFocus = null;          // 推移で中心にする条件（直前の記録の cond_key。無い・見つからないときは最新の回の条件）
+    let trendMetric = 'mean';       // 推移のグラフに描く値：'mean'（平均）| 'p95'（P95）
+    let trendCharts = [];           // いま描いているグラフ（描き直し用）
+    let trendSel = null;            // 日別の推移で選んだ日（cond_key＋日。一覧で強調する）
+    // これまでの推移の欄を、入力中の被験者IDで描き直す
     async function refreshTrend() {
         const subj = $('emgSubject').value.trim();
         const tok = ++trendToken;
@@ -2820,192 +3217,270 @@ const EMGAN = (function () {
         if (!subj) msg = '被験者IDを入力すると表示';
         else if (FS_OK && !dataDir) msg = '保存先フォルダを選ぶと表示';
         else {
-            try { all = FS_OK ? await folderEntries(subj) : histLoad().filter((e) => e.subject === subj).map(normEntry); }
-            catch (e) { msg = '経過を読み込めない'; elog('経過の読み込みエラー: ' + e.message, 'error'); }
+            try { all = FS_OK ? await folderEntries(subj) : histLoad().filter((e) => e.subject === subj).map(normEntry).filter(Boolean); }
+            catch (e) { msg = '読み込めない'; elog('これまでの推移の読み込みエラー: ' + e.message, 'error'); }
             if (!msg && !all.length) msg = 'この被験者の記録なし';
         }
         if (tok !== trendToken) return;          // 後から始めた読み込みを優先する
-        trendAll = all; trendSubject = subj;
+        trendAll = [...all].sort(byStart); trendSubject = subj;
         $('trendEmpty').textContent = msg;
         $('trendEmpty').classList.toggle('hidden', !msg);
         $('trendBody').classList.toggle('hidden', !!msg);
-        trendEntries = all.filter((e) => e.mode === 'simple');   // グラフは単純反復の回だけ（アシストは一覧のみ）
-        trendHover = -1;
-        if (msg) return;
-        buildTrendTable(all);
+        if (msg) { $('trendCharts').textContent = ''; trendCharts = []; return; }
+        buildTrendCharts(trendAll);
+        buildTrendTable(trendAll);
         drawTrend();
     }
     let trendTimer = 0;
     function refreshTrendSoon() { clearTimeout(trendTimer); trendTimer = setTimeout(refreshTrend, 300); }
-    // 経過の段（向き × 伸張側／短縮側）
-    const TREND_PANELS = [
-        ['dorsal', 'stretch', '背屈：屈筋（伸張側）'], ['dorsal', 'shorten', '背屈：伸筋（短縮側）'],
-        ['palmar', 'stretch', '掌屈：伸筋（伸張側）'], ['palmar', 'shorten', '掌屈：屈筋（短縮側）'],
-    ];
-    const sideOf = (e, d, side) => (e[d] && e[d][side]) || null;
+
+    // 推移のグラフの段＝筋（チャンネル）ごと。A1, A2 … の順
+    function trendChannels(E) {
+        const m = new Map();
+        for (const e of E) for (const c of e.ch || []) if (!m.has(c.column)) m.set(c.column, c);
+        return [...m.values()].sort((a, b) => (a.column < b.column ? -1 : 1));
+    }
+    const chOf = (e, col) => (e.ch || []).find((c) => c.column === col) || null;
     const fmtDate = (d) => `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
-    // 一覧（表）。グラフの値をすべて文字でも読めるようにする
-    function buildTrendTable(all) {
-        const tb = $('trendTable'); tb.textContent = '';
-        // 1 行目：段の名前、2 行目：移動中・保持（値の列を先に、長い「条件」の列を後ろに＝狭い画面でも値が見える）
-        const h1 = el('tr'), h2 = el('tr');
-        const th = (t, rs, cs) => { const c = el('th', '', t); if (rs) c.rowSpan = rs; if (cs) c.colSpan = cs; return c; };
-        h1.appendChild(th('日時', 2));
-        for (const [, , title] of TREND_PANELS) { h1.appendChild(th(title, 0, 2)); h2.append(th('移動中'), th('保持')); }
-        h1.appendChild(th('条件', 2));
-        if (!FS_OK) h1.appendChild(th('', 2));
-        tb.append(h1, h2);
-        for (const e of [...all].reverse()) {
-            const tr = el('tr');
-            const cells = [fmtDate(new Date(e.start_iso))];
-            for (const [d, side] of TREND_PANELS) { const x = sideOf(e, d, side); cells.push(fmtX(x && x.move_ratio), fmtX(x && x.hold_ratio)); }
-            cells.push(condText(e.cond) + (e.mode === 'assist' ? '（参考）' : ''));
-            for (const c of cells) tr.appendChild(el('td', '', c));
-            if (!FS_OK) {                       // ブラウザの中の経過だけ、ここから消せる（フォルダの記録はファイルを消す）
-                const td = el('td'), del = el('button', 'row-del', '×');
-                del.title = '削除';
-                del.onclick = () => {
-                    if (!confirm(`${cells[0]} の結果を経過から削除しますか？（保存したファイルは消えません）`)) return;
-                    histWrite(histLoad().filter((x) => x.key !== e.key)); fillSubjects(); refreshTrend();
-                };
-                td.appendChild(del); tr.appendChild(td);
+    const fmtHM = (d) => `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const fmtMD = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
+    const dayKey = (iso) => { const d = new Date(iso); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+    const TREND_COLORS = { mean: '#257de0', p95: '#f47230' };
+    const METRIC_JA = { mean: '平均', p95: 'P95' };
+    const valOf = (e, col) => { const x = chOf(e, col); const v = x && x[trendMetric + '_uV']; return v === null || v === undefined || !Number.isFinite(v) ? null : v; };
+    // 条件ごとにまとめる（最近記録した条件から）。中の回は古い順
+    function condGroups(all) {
+        const m = new Map();
+        for (const e of all) { if (!m.has(e.cond_key)) m.set(e.cond_key, []); m.get(e.cond_key).push(e); }
+        return [...m.values()].sort((a, b) => byStart(b[b.length - 1], a[a.length - 1]));
+    }
+    // 日ごとにまとめる（古い順）
+    function dayGroups(E) {
+        const days = [];
+        for (const e of E) {
+            const k = dayKey(e.start_iso);
+            if (!days.length || days[days.length - 1].k !== k) days.push({ k, d: new Date(e.start_iso), es: [] });
+            days[days.length - 1].es.push(e);
+        }
+        return days;
+    }
+    // グラフを組み立てる：①表示中の条件（直前の記録と同じ条件）の「その日の回」と「日別の推移」、②ほかの条件は折りたたみの中に日別の推移
+    function buildTrendCharts(all) {
+        const box = $('trendCharts'); box.textContent = ''; trendCharts = [];
+        const sw = el('div', 'trend-sw');
+        for (const k of ['mean', 'p95']) {
+            const b = el('button', 'seg-btn' + (trendMetric === k ? ' on' : ''), METRIC_JA[k]);
+            b.onclick = () => { if (trendMetric === k) return; trendMetric = k; buildTrendCharts(trendAll); drawTrend(); };
+            sw.appendChild(b);
+        }
+        box.appendChild(sw);
+        const groups = condGroups(all);
+        const main = groups.find((g) => g[0].cond_key === trendFocus) || groups[0];
+        const condTitle = (E) => condText(E[0].cond) + (E[0].mode === 'assist' ? '（参考）' : '');
+        const block = (E, parent, withDay) => {
+            const chs = trendChannels(E), days = dayGroups(E), last = days[days.length - 1];
+            let vmax = 1;
+            for (const e of E) for (const c of chs) { const v = valOf(e, c.column); if (v !== null && v > vmax) vmax = v; }
+            if (withDay) {
+                const today = last.k === dayKey(new Date().toISOString());
+                addChart(parent, { kind: 'day', title: `${today ? '今日' : fmtMD(last.d)}の回（${last.es.length}回）`, es: last.es, chs, vmax });
             }
-            tb.appendChild(tr);
+            const lg = el('div', 'trend-legend');
+            const a = el('span'); a.append(el('i', 'mk big'), '日の平均'); a.firstChild.style.background = TREND_COLORS[trendMetric];
+            const b = el('span'); b.append(el('i', 'mk'), '各回'); b.firstChild.style.background = TREND_COLORS[trendMetric];
+            lg.append(a, b);
+            addChart(parent, { kind: 'daily', title: `日別の推移（${days.length}日・${E.length}回）`, days, chs, vmax, cond: E[0].cond_key, legend: lg });
+        };
+        const mb = el('div', 'trend-block');
+        mb.appendChild(el('div', 'rep-sub', condTitle(main)));
+        box.appendChild(mb);
+        block(main, mb, true);
+        if (others(groups, main).length) {
+            box.appendChild(el('h4', 'rep-h', 'ほかの条件'));
+            for (const g of others(groups, main)) {
+                const d = el('details', 'trend-other'), days = dayGroups(g);
+                d.appendChild(el('summary', '', `${condTitle(g)}　${days.length}日・${g.length}回（最後 ${fmtMD(days[days.length - 1].d)}）`));
+                let built = false;
+                d.addEventListener('toggle', () => { if (d.open && !built) { built = true; block(g, d, false); } drawTrend(); });
+                box.appendChild(d);
+            }
         }
     }
-    // 経過のグラフ：4 段（背屈の伸張側・短縮側、掌屈の伸張側・短縮側）。横軸は日時、縦軸は安静時との比（全段で同じ目盛り）。
-    // 線は 移動中（青）・保持（オレンジ）。条件が最新回と違う回は白抜きの点
-    const TREND_COLORS = { move: '#257de0', hold: '#f47230' };
-    function drawTrend() {
-        const cv = $('trendCanvas');
+    const others = (groups, main) => groups.filter((g) => g !== main);
+    // グラフを 1 つ足す（見出し・凡例・キャンバス・ツールチップ）
+    function addChart(parent, ch) {
+        const wrap = el('div', 'trend-wrap');
+        const h = el('div', 'trend-h', ch.title);
+        const cv = el('canvas', 'trend-cv'); cv.tabIndex = 0;
+        cv.setAttribute('aria-label', `${ch.title}（筋ごとの ${METRIC_JA[trendMetric]}、µV）`);
+        const tip = el('div', 'viz-tip hidden');
+        wrap.append(cv, tip);
+        parent.append(h);
+        if (ch.legend) parent.append(ch.legend);
+        parent.append(wrap);
+        Object.assign(ch, { cv, tip, hover: -1, xs: [] });
+        trendCharts.push(ch);
+        const pick = (px) => { let best = -1; ch.xs.forEach((x, i) => { if (best < 0 || Math.abs(x - px) < Math.abs(ch.xs[best] - px)) best = i; }); return best; };
+        cv.addEventListener('pointermove', (ev) => {
+            const r = cv.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top, i = pick(px);
+            if (i !== ch.hover) { ch.hover = i; drawChart(ch); }
+            showChartTip(ch, i, px, py);
+        });
+        const off = () => { ch.hover = -1; drawChart(ch); showChartTip(ch, -1); };
+        cv.addEventListener('pointerleave', off);
+        cv.addEventListener('blur', off);
+        // 日別の推移で日を押す → その日の回を一覧で強調する（もう一度押すと解除）
+        const select = (i) => {
+            if (ch.kind !== 'daily' || i < 0) return;
+            const k = `${ch.cond}@${ch.days[i].k}`;
+            trendSel = trendSel === k ? null : k;
+            markTrendRows();
+            if (trendSel) $('trendList').open = true;
+            for (const c of trendCharts) drawChart(c);
+        };
+        cv.addEventListener('click', (ev) => { const r = cv.getBoundingClientRect(); select(pick(ev.clientX - r.left)); });
+        cv.addEventListener('keydown', (ev) => {   // キーボードでも左右で選べる（Enter で一覧を強調）
+            const n = ch.xs.length;
+            if (!n) return;
+            if (ev.key === 'Enter') { select(ch.hover); ev.preventDefault(); return; }
+            if (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return;
+            ch.hover = ch.hover < 0 ? n - 1 : Math.max(0, Math.min(n - 1, ch.hover + (ev.key === 'ArrowRight' ? 1 : -1)));
+            drawChart(ch); showChartTip(ch, ch.hover, ch.xs[ch.hover], 30);
+            ev.preventDefault();
+        });
+    }
+    function drawTrend() { for (const c of trendCharts) drawChart(c); }
+    // 1 つのグラフを描く。段＝筋、縦軸は µV（同じ条件の中で共通の目盛り）。
+    //   day：その日の回を時刻順に等間隔（線でつなぐ）。daily：記録した日を等間隔に並べ、日の平均（濃い点・線）と各回（薄い点、日の中で時刻順に左右にずらす）
+    function drawChart(ch) {
+        const cv = ch.cv;
         if (!cv || cv.offsetParent === null) return;
-        const W = cv.clientWidth, H = cv.clientHeight, dpr = window.devicePixelRatio || 1;
+        const NP = Math.max(1, ch.chs.length), L = 46, R = 14, XLAB = 22, PT = 20, GAP = 10, PH = 120;
+        const H = NP * (PT + PH) + (NP - 1) * GAP + XLAB;
+        cv.style.height = `${H}px`;
+        const W = cv.clientWidth, dpr = window.devicePixelRatio || 1;
         if (cv.width !== Math.round(W * dpr)) cv.width = Math.round(W * dpr);
         if (cv.height !== Math.round(H * dpr)) cv.height = Math.round(H * dpr);
         const g = cv.getContext('2d');
         g.setTransform(dpr, 0, 0, dpr, 0, 0);
         g.clearRect(0, 0, W, H);
-        const E = trendEntries;
-        g.font = '12px sans-serif';
-        if (!E.length) { g.fillStyle = '#666'; g.fillText('単純反復の記録なし', 10, 24); trendGeom = null; return; }
-        const NP = TREND_PANELS.length;
-        const L = 46, R = 14, XLAB = 24, PT = 22, GAP = 12;
-        const ph = (H - XLAB - NP * PT - (NP - 1) * GAP) / NP;
-        const ts = E.map((e) => new Date(e.start_iso).getTime());
-        let t0 = Math.min(...ts), t1 = Math.max(...ts);
-        if (t1 - t0 < 1) { t0 -= 86400000; t1 += 86400000; }
-        const padT = (t1 - t0) * 0.06; t0 -= padT; t1 += padT;
-        const xOf = (t) => L + (t - t0) / (t1 - t0) * (W - L - R);
-        const latest = E[E.length - 1].cond_key;
-        let vmax = 1.5;
-        for (const e of E) for (const [d, side] of TREND_PANELS) for (const k of ['move_ratio', 'hold_ratio']) { const x = sideOf(e, d, side); const s = x && x[k]; if (s && s.median > vmax) vmax = s.median; }
-        const steps = [0.25, 0.5, 1, 2, 5, 10, 20, 50];
-        const step = steps.find((s) => vmax * 1.1 / s <= 4) || 50;
-        const ymax = Math.ceil(vmax * 1.1 / step) * step;
-        const xs = ts.map(xOf);
-        TREND_PANELS.forEach(([d, side, title], pi) => {
-            const top = PT + pi * (ph + PT + GAP), bot = top + ph;
-            const yOf = (v) => bot - v / ymax * ph;
-            g.fillStyle = '#333'; g.font = 'bold 12px sans-serif'; g.fillText(title, L, top - 7);
+        const col = TREND_COLORS[trendMetric];
+        const nice = (span, k) => { const r = span / k, p = Math.pow(10, Math.floor(Math.log10(r))); return [1, 2, 5, 10].map((m) => m * p).find((s) => s >= r) || 10 * p; };
+        const step = nice(ch.vmax * 1.1, 3), ymax = Math.ceil(ch.vmax * 1.1 / step) * step;
+        const n = ch.kind === 'day' ? ch.es.length : ch.days.length, slot = (W - L - R) / Math.max(1, n);
+        ch.xs = Array.from({ length: n }, (_, i) => L + (i + 0.5) * slot);
+        const meanOf = (a) => { const v = a.filter((x) => x !== null); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : null; };
+        const dot = (x, y, r, fill, ring) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fillStyle = fill; g.fill(); if (ring) { g.lineWidth = 2; g.strokeStyle = ring; g.stroke(); } };
+        const bottom = H - XLAB;
+        ch.chs.forEach((c, pi) => {
+            const top = PT + pi * (PH + PT + GAP), bot = top + PH;
+            const yOf = (v) => bot - v / ymax * PH;
+            g.fillStyle = '#333'; g.font = 'bold 12px sans-serif'; g.textAlign = 'left'; g.fillText(`${chTitle(c)}　${METRIC_JA[trendMetric]} µV`, L, top - 6);
             g.font = '11px sans-serif';
-            // 目盛りと格子（控えめに）
+            if (ch.kind === 'daily' && trendSel) {   // 選んだ日
+                const i = ch.days.findIndex((d) => `${ch.cond}@${d.k}` === trendSel);
+                if (i >= 0) { g.fillStyle = '#fff6d6'; g.fillRect(L + i * slot, top, slot, PH); }
+            }
             for (let v = 0; v <= ymax + 1e-9; v += step) {
                 const y = yOf(v);
-                g.strokeStyle = '#eef2f6'; g.lineWidth = 1; g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke();
-                g.fillStyle = '#666'; g.textAlign = 'right'; g.fillText(`×${+v.toFixed(2)}`, L - 6, y + 4); g.textAlign = 'left';
+                g.strokeStyle = 'rgba(0,0,0,0.06)'; g.lineWidth = 1; g.beginPath(); g.moveTo(L, y); g.lineTo(W - R, y); g.stroke();
+                g.fillStyle = '#666'; g.textAlign = 'right'; g.fillText(`${+v.toFixed(1)}`, L - 6, y + 4); g.textAlign = 'left';
             }
-            // 安静と同じ（×1）の線
-            g.save(); g.setLineDash([4, 3]); g.strokeStyle = '#9aa5b1'; g.beginPath(); g.moveTo(L, yOf(1)); g.lineTo(W - R, yOf(1)); g.stroke(); g.restore();
-            g.strokeStyle = '#c8d0d9'; g.beginPath(); g.moveTo(L, bot); g.lineTo(W - R, bot); g.stroke();
-            if (!E.some((e) => sideOf(e, d, side))) {   // この段の筋の記録が無い（屈筋／伸筋の指定なし、旧形式の経過など）
-                g.fillStyle = '#999'; g.fillText('記録なし', L + 8, top + ph / 2);
-            }
-            // 線と点
-            for (const k of ['move', 'hold']) {
-                const key = k + '_ratio', col = TREND_COLORS[k];
-                g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); let started = false;
-                E.forEach((e, i) => {
-                    const x = sideOf(e, d, side), s = x && x[key];
-                    if (!s) { started = false; return; }
-                    const y = yOf(s.median);
-                    if (started) g.lineTo(xs[i], y); else { g.moveTo(xs[i], y); started = true; }
-                });
+            g.strokeStyle = '#c8d0d9'; g.lineWidth = 1; g.beginPath(); g.moveTo(L, bot); g.lineTo(W - R, bot); g.stroke();
+            if (ch.hover >= 0) { g.strokeStyle = '#616e7c'; g.beginPath(); g.moveTo(ch.xs[ch.hover] + 0.5, top); g.lineTo(ch.xs[ch.hover] + 0.5, bot); g.stroke(); }
+            if (ch.kind === 'day') {
+                const vs = ch.es.map((e) => valOf(e, c.column));
+                g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); let on = false;
+                vs.forEach((v, i) => { if (v === null) { on = false; return; } if (on) g.lineTo(ch.xs[i], yOf(v)); else { g.moveTo(ch.xs[i], yOf(v)); on = true; } });
                 g.stroke();
-                E.forEach((e, i) => {
-                    const x = sideOf(e, d, side), s = x && x[key];
-                    if (!s) return;
-                    const y = yOf(s.median), same = e.cond_key === latest;
-                    g.beginPath(); g.arc(xs[i], y, 4.5, 0, Math.PI * 2);
-                    g.fillStyle = same ? col : '#fff'; g.fill();
-                    g.lineWidth = 2; g.strokeStyle = same ? '#fff' : col; g.stroke();   // 塗りの点は白い縁で重なりを分ける
+                vs.forEach((v, i) => { if (v !== null) dot(ch.xs[i], yOf(v), 4.5, col, '#fff'); });
+            } else {
+                // 各回（薄い点）
+                const spread = (m) => Math.min(slot * 0.7, 18 * (m - 1));   // 日の平均の点（半径 5.5）に隠れない幅
+                ch.days.forEach((d, i) => {
+                    const m = d.es.length, sp = spread(m);
+                    d.es.forEach((e, k) => {
+                        const v = valOf(e, c.column);
+                        if (v === null) return;
+                        const x = ch.xs[i] + (m > 1 ? -sp / 2 + sp * k / (m - 1) : 0);
+                        g.globalAlpha = 0.45; dot(x, yOf(v), 3.5, col); g.globalAlpha = 1;
+                    });
                 });
-                g.lineWidth = 1;
-            }
-            if (trendHover >= 0) {   // 十字線（縦の細線）
-                g.strokeStyle = '#616e7c'; g.lineWidth = 1; g.beginPath(); g.moveTo(xs[trendHover] + 0.5, top); g.lineTo(xs[trendHover] + 0.5, bot); g.stroke();
+                // 日の平均（線と濃い点）
+                const ms = ch.days.map((d) => meanOf(d.es.map((e) => valOf(e, c.column))));
+                g.strokeStyle = col; g.lineWidth = 2; g.beginPath(); let on = false;
+                ms.forEach((v, i) => { if (v === null) { on = false; return; } if (on) g.lineTo(ch.xs[i], yOf(v)); else { g.moveTo(ch.xs[i], yOf(v)); on = true; } });
+                g.stroke();
+                ms.forEach((v, i) => { if (v !== null) dot(ch.xs[i], yOf(v), 5.5, col, '#fff'); });
             }
         });
-        // 横軸の日付（重ならないよう間引く）
+        // 横軸：day は時刻、daily は日付（重なるときは間引く）
         g.fillStyle = '#666'; g.font = '11px sans-serif'; g.textAlign = 'center';
-        const spanDays = (t1 - t0) / 86400000;
         let lastX = -1e9;
-        E.forEach((e, i) => {
-            if (xs[i] - lastX < 56) return;
-            const dt = new Date(ts[i]);
-            const lab = spanDays < 2 ? `${dt.getHours()}:${String(dt.getMinutes()).padStart(2, '0')}` : `${dt.getMonth() + 1}/${dt.getDate()}`;
-            g.fillText(lab, xs[i], H - 7); lastX = xs[i];
-        });
-        g.textAlign = 'left';
-        trendGeom = { xs };
-    }
-    // ツールチップ：その回の日時・条件と、4 段の値（値を先に、太字で）
-    function showTrendTip(i, px, py) {
-        const tip = $('trendTip');
-        if (i < 0) { tip.classList.add('hidden'); return; }
-        const e = trendEntries[i];
-        tip.textContent = '';
-        tip.appendChild(el('div', '', fmtDate(new Date(e.start_iso))));
-        for (const [d, side, title] of TREND_PANELS) {
-            const row = el('div'), x = sideOf(e, d, side);
-            row.append(title + '　');
-            for (const [k, lab] of [['move', '移動中'], ['hold', '保持']]) {
-                const key = el('span', 'k'); key.style.borderColor = TREND_COLORS[k];
-                row.append(key, el('b', '', fmtX(x && x[k + '_ratio'])), ` ${lab}　`);
-            }
-            tip.appendChild(row);
+        for (let i = 0; i < n; i++) {
+            const lab = ch.kind === 'day' ? fmtHM(new Date(ch.es[i].start_iso)) : fmtMD(ch.days[i].d);
+            if (ch.xs[i] - lastX < g.measureText(lab).width + 8) continue;
+            g.fillText(lab, ch.xs[i], bottom + 15); lastX = ch.xs[i];
         }
-        const c = el('div', '', condText(e.cond)); c.style.color = '#666'; tip.appendChild(c);
+        g.textAlign = 'left';
+    }
+    // ツールチップ：day はその回、daily はその日の平均と各回の値（値を先に、太字で）
+    function showChartTip(ch, i, px, py) {
+        const tip = ch.tip;
+        if (i < 0) { tip.classList.add('hidden'); return; }
+        tip.textContent = '';
+        const row = (label, vals) => { const r = el('div'); vals.forEach((v, k) => { r.append(el('b', '', fmtUv(v)), ` ${ch.chs[k].column}　`); }); r.append(label); return r; };
+        if (ch.kind === 'day') {
+            const e = ch.es[i];
+            tip.appendChild(el('div', '', `${fmtDate(new Date(e.start_iso))}　往復 ${e.n_cycles} 回`));
+            tip.appendChild(row(`${METRIC_JA[trendMetric]} µV`, ch.chs.map((c) => valOf(e, c.column))));
+        } else {
+            const d = ch.days[i];
+            const mean = (col) => { const v = d.es.map((e) => valOf(e, col)).filter((x) => x !== null); return v.length ? v.reduce((p, q) => p + q, 0) / v.length : null; };
+            tip.appendChild(el('div', '', `${d.d.getFullYear()}/${fmtMD(d.d)}　${d.es.length}回（${METRIC_JA[trendMetric]} µV）`));
+            const m = row('日の平均', ch.chs.map((c) => mean(c.column))); m.style.borderBottom = '1px solid #eee'; tip.appendChild(m);
+            for (const e of d.es) tip.appendChild(row(fmtHM(new Date(e.start_iso)), ch.chs.map((c) => valOf(e, c.column))));
+            const hint = el('div', '', '押すと一覧で強調'); hint.style.color = '#888'; tip.appendChild(hint);
+        }
         tip.classList.remove('hidden');
         const wrap = tip.parentElement.getBoundingClientRect();
         let left = px + 14; if (left + tip.offsetWidth > wrap.width) left = Math.max(0, px - tip.offsetWidth - 14);
         let top = Math.max(0, py - 10); if (top + tip.offsetHeight > wrap.height) top = Math.max(0, wrap.height - tip.offsetHeight);
         tip.style.left = `${left}px`; tip.style.top = `${top}px`;
     }
-    function trendPick(px) {
-        if (!trendGeom || !trendGeom.xs.length) return -1;
-        let best = 0;
-        trendGeom.xs.forEach((x, i) => { if (Math.abs(x - px) < Math.abs(trendGeom.xs[best] - px)) best = i; });
-        return best;
+    // 一覧（表）。全条件の全回（新しい順）。値の列を先に、長い「条件」の列を後ろに
+    function buildTrendTable(all) {
+        const tb = $('trendTable'); tb.textContent = '';
+        const chs = trendChannels(all);
+        const h1 = el('tr'), h2 = el('tr');
+        const th = (t, rs, cs) => { const c = el('th', '', t); if (rs) c.rowSpan = rs; if (cs) c.colSpan = cs; return c; };
+        h1.appendChild(th('日時', 2));
+        for (const c of chs) { h1.appendChild(th(`${chTitle(c)} µV`, 0, 2)); h2.append(th('平均'), th('P95')); }
+        h1.append(th('回数', 2), th('条件', 2));
+        if (!FS_OK) h1.appendChild(th('', 2));
+        tb.append(h1, h2);
+        for (const e of [...all].reverse()) {
+            const tr = el('tr');
+            tr.dataset.sel = `${e.cond_key}@${dayKey(e.start_iso)}`;
+            const cells = [fmtDate(new Date(e.start_iso))];
+            for (const c of chs) { const x = chOf(e, c.column); cells.push(fmtUv(x && x.mean_uV), fmtUv(x && x.p95_uV)); }
+            cells.push(String(e.n_cycles), condText(e.cond) + (e.mode === 'assist' ? '（参考）' : ''));
+            for (const c of cells) tr.appendChild(el('td', '', c));
+            if (!FS_OK) {                       // ブラウザの中の推移だけ、ここから消せる（フォルダの記録はファイルを消す）
+                const td = el('td'), del = el('button', 'row-del', '×');
+                del.title = '削除';
+                del.onclick = () => {
+                    if (!confirm(`${cells[0]} の結果をこれまでの推移から削除しますか？（保存したファイルは消えません）`)) return;
+                    histWrite(histLoad().filter((x) => x.key !== e.key)); fillSubjects(); refreshTrend();
+                };
+                td.appendChild(del); tr.appendChild(td);
+            }
+            tb.appendChild(tr);
+        }
+        markTrendRows();
     }
-    (function trendEvents() {
-        const cv = $('trendCanvas');
-        cv.addEventListener('pointermove', (ev) => {
-            const r = cv.getBoundingClientRect(), px = ev.clientX - r.left, py = ev.clientY - r.top;
-            const i = trendPick(px);
-            if (i !== trendHover) { trendHover = i; drawTrend(); }
-            showTrendTip(i, px, py);
-        });
-        cv.addEventListener('pointerleave', () => { trendHover = -1; drawTrend(); showTrendTip(-1); });
-        // キーボードでも左右で回を選べる
-        cv.addEventListener('keydown', (ev) => {
-            if (!trendEntries.length || (ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight')) return;
-            trendHover = trendHover < 0 ? trendEntries.length - 1 : Math.max(0, Math.min(trendEntries.length - 1, trendHover + (ev.key === 'ArrowRight' ? 1 : -1)));
-            drawTrend(); if (trendGeom) showTrendTip(trendHover, trendGeom.xs[trendHover], 30);
-            ev.preventDefault();
-        });
-        cv.addEventListener('blur', () => { trendHover = -1; drawTrend(); showTrendTip(-1); });
-        window.addEventListener('resize', () => drawTrend());
-    })();
+    function markTrendRows() { for (const tr of $('trendTable').querySelectorAll('tr[data-sel]')) tr.classList.toggle('hl', tr.dataset.sel === trendSel); }
+    window.addEventListener('resize', () => { drawTrend(); drawRepWave(); });
     // CSV（表計算ソフト用）：保存先フォルダでは表示中の被験者の経過を、その被験者のフォルダに書く。
     // フォルダが使えないブラウザでは、ブラウザの中の全員分をダウンロード
     // 経過の欄のボタン（CSV など）の結果を、ボタンの横に数秒出す（ログは画面の下にあって見えないことがあるため）
@@ -3026,23 +3501,21 @@ const EMGAN = (function () {
     }
     async function histCsvWrite() {
         const q = (v) => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-        const list = FS_OK ? trendAll : histLoad().map(normEntry);
-        if (!list.length) { histNote('保存する経過がありません', true); elog('書き出す経過がない', 'error'); return; }
-        const head = ['subject', 'start', 'mode', 'condition'];
-        const sideCols = ['column', 'name', 'move_ratio', 'hold_ratio', 'move_uV', 'hold_uV', 'base_uV'];
-        for (const d of ['dorsal', 'palmar']) {
-            head.push(`${d}_n`, `${d}_torque_hold_mNm`, `${d}_angle_deg`);
-            for (const side of ['stretch', 'shorten']) for (const c of sideCols) head.push(`${d}_${side}_${c}`);
-        }
+        const list = FS_OK ? trendAll : histLoad().map(normEntry).filter(Boolean);
+        if (!list.length) { histNote('保存する記録がありません', true); elog('書き出す記録がない', 'error'); return; }
+        const head = ['subject', 'start', 'mode', 'condition', 'n_cycles'];
+        const cols = trendChannels(list).map((c) => c.column);
+        const secIds = EMGAN.SECTIONS.map((x) => x[0]);
+        for (const c of cols) head.push(`${c}_name`, `${c}_role`, `${c}_mean_uV`, `${c}_p95_uV`);
+        for (const c of cols) for (const id of secIds) head.push(`${c}_${id}_uV`);
         head.push('mains_hz', 'key');
-        const num = (v) => { if (v && typeof v === 'object') v = v.median; return typeof v === 'number' ? +v.toFixed(4) : v; };
         const lines = [head.join(',')];
         for (const e of list) {
-            const row = [e.subject, e.start_local || e.start_iso, e.mode, condText(e.cond)];
-            for (const d of ['dorsal', 'palmar']) {
-                const x = e[d] || {};
-                row.push(num(x.n), num(x.torque_hold_mNm), num(x.angle_deg));
-                for (const side of ['stretch', 'shorten']) { const y = x[side] || {}; for (const c of sideCols) row.push(num(y[c])); }
+            const row = [e.subject, e.start_local || e.start_iso, e.mode, condText(e.cond), e.n_cycles];
+            for (const c of cols) { const x = chOf(e, c) || {}; row.push(x.name, x.role, x.mean_uV, x.p95_uV); }
+            for (const c of cols) for (const id of secIds) {
+                const sx = e.sections ? e.sections.find((q) => q.id === id) : null, v = sx ? sx.ch.find((q) => q.column === c) : null;
+                row.push(v ? v.mean_uV : null);
             }
             row.push(e.mains_hz, e.key);
             lines.push(row.map(q).join(','));
@@ -3050,14 +3523,14 @@ const EMGAN = (function () {
         const subj = FS_OK ? trendSubject : '';
         const name = `emg_trend_${subj ? dirNameOf(subj) + '_' : ''}${stamp(new Date())}.csv`;
         const where = await writeOut([{ name, parts: ['﻿' + lines.join('\n') + '\n'], type: 'text/csv' }], subj);   // BOM 付き＝Excel で文字化けしない
-        elog(`経過の CSV を保存（${where}）：${name}`, 'success');
+        elog(`これまでの推移の CSV を保存（${where}）：${name}`, 'success');
         histNote(`✓ 保存しました（${where === 'ダウンロード' ? 'ダウンロード' : where + '/' + name}）`);
     }
     // 書き出し（JSON）・読み込み：フォルダが使えないブラウザだけ（ブラウザの中の経過を他の端末へ移す）
     function histExport() {
         const a = histLoad();
-        download(`emg_reports_${stamp(new Date())}.json`, [JSON.stringify({ app: 'wrist_rehab_dualmode', version: 2, exported_at: new Date().toISOString(), entries: a }, null, 1)], 'application/json');
-        elog(`経過を書き出した（${a.length} 件）`, 'success');
+        download(`emg_reports_${stamp(new Date())}.json`, [JSON.stringify({ app: 'wrist_rehab_dualmode', version: 3, exported_at: new Date().toISOString(), entries: a }, null, 1)], 'application/json');
+        elog(`これまでの推移を書き出した（${a.length} 件）`, 'success');
     }
     async function histImport(file) {
         try {
@@ -3072,7 +3545,7 @@ const EMGAN = (function () {
             }
             a.sort(byStart);
             histWrite(a); fillSubjects(); refreshTrend();
-            elog(`経過を読み込んだ（追加 ${added} 件）`, 'success');
+            elog(`これまでの推移を読み込んだ（追加 ${added} 件）`, 'success');
         } catch (e) { elog('読み込めない: ' + e.message, 'error'); }
     }
 
@@ -3096,7 +3569,14 @@ const EMGAN = (function () {
     async function save() {
         if (saving) return;
         saving = true; refreshButtons();
-        try { await saveFiles(); } finally { saving = false; refreshButtons(); }
+        $('saveState').classList.remove('err'); $('saveState').textContent = '保存中…';
+        try {
+            const where = await saveFiles();
+            $('saveState').textContent = `✓ 保存しました（${where}）`;
+        } catch (e) {
+            $('saveState').classList.add('err'); $('saveState').textContent = '保存できませんでした';
+            elog('保存エラー: ' + e.message, 'error');
+        } finally { saving = false; refreshButtons(); }
     }
     async function saveFiles() {
         const base = recBase();
@@ -3213,7 +3693,7 @@ const EMGAN = (function () {
             } : null,
             page_perf: { stall_max_ms: stallMax, note: 'ページの処理が止まった最大時間（50ms ごとのタイマーの遅れ）。タブが裏に回ると大きくなる' },
             video: videoMeta,
-            // 記録停止時にページで計算した筋緊張の指標（eval/EmgSyncTest/emgsync_analyze.py の _report.json と同じ計算）
+            // 記録停止時にページで計算した筋電の大きさ（eval/EmgSyncTest/emgsync_analyze.py の _report.json と同じ計算）
             report: lastAnalysis ? {
                 ...lastAnalysis.report, channels: lastAnalysis.channels, filter: lastAnalysis.filter,
                 alignment: lastAnalysis.alignment, notes: lastAnalysis.notes, elapsed_ms: lastAnalysis.elapsed_ms,
@@ -3225,7 +3705,8 @@ const EMGAN = (function () {
         unsaved = false;
         lastSaved = lastWriteDir ? { root, dir: lastWriteDir, subj: recSubject, base, names: out.map((f) => f.name) } : null;
         elog(`保存（${where}）：${out.map((f) => f.name).join('、')}`, 'success');
-        if (dataDir && recSubject) { fillSubjects(); refreshTrend(); }   // 保存したファイルが経過になる
+        if (dataDir && recSubject) { fillSubjects(); refreshTrend(); }   // 保存したファイルがこれまでの推移になる
+        return where;
     }
     // 直前の記録（停止時に自動で保存したファイル）を保存先フォルダから消す。
     // 電極が外れた回・試しに録った回を経過に残さないため。消せるのは次の記録を始めるまで
@@ -3244,6 +3725,7 @@ const EMGAN = (function () {
                 lastSaved = null;
                 $('repCard').classList.add('hidden');
                 elog(`削除：${ls.base}（${n} ファイル）`, 'success');
+                $('saveState').classList.remove('err'); $('saveState').textContent = '削除しました';
                 // 被験者のフォルダが空になったら消す（ID の打ち間違いのフォルダを候補に残さない。中身があれば消えない）
                 if (ls.subj && ls.dir !== ls.root) { try { await ls.root.removeEntry(ls.dir.name); } catch (_) { /* 他のファイルがある */ } }
             }
@@ -3254,6 +3736,7 @@ const EMGAN = (function () {
     // ================= 初期化 =================
     if (!EMG_ENABLED) return;                 // iPhone・iPad など Web Serial のない端末：筋電測定のボタンは出さない（従来どおりの画面）
     $('emgGroup').classList.remove('hidden');
+    showScreen('setup');                      // 筋電測定の画面は「準備」から
     // 被験者ID（前回の入力を出しておく）・経過
     try { $('emgSubject').value = localStorage.getItem(SUBJ_STORE) || ''; } catch (_) { /* 無視 */ }
     $('emgSubject').addEventListener('input', refreshTrendSoon);
@@ -3273,7 +3756,13 @@ const EMGAN = (function () {
     navigator.serial.addEventListener('disconnect', (e) => {
         if (btPort && e.target === btPort) { elog('BITalino のポートが切れた（電源 OFF または Bluetooth の切断）', 'error'); btAcq = false; btDisconnect(); }
     });
-    $('emgStart').onclick = () => startRec().catch((e) => elog('開始エラー: ' + e.message, 'error'));
+    $('emgStart').onclick = () => goRec().catch((e) => elog('開始エラー: ' + e.message, 'error'));
+    $('emgAgain').onclick = () => goAgain().catch((e) => elog('開始エラー: ' + e.message, 'error'));
+    $('toSetup1').onclick = () => showScreen('setup');
+    $('toSetup2').onclick = () => showScreen('setup');
+    $('histOpen').onclick = () => showScreen('hist');
+    $('pvToggle').onclick = () => (previewing ? pvStop() : pvStart()).catch((e) => elog('信号の確認のエラー: ' + e.message, 'error'));
+    for (let i = 0; i < 6; i++) $(`emgCh${i}`).addEventListener('change', refreshButtons);   // 「チャンネルを選んでください」の表示を更新
     $('emgStop').onclick = () => stopRec().catch((e) => elog('停止エラー: ' + e.message, 'error'));
     $('emgSave').onclick = save;
     $('emgDelete').onclick = () => deleteLast().catch((e) => elog('削除エラー: ' + e.message, 'error'));
