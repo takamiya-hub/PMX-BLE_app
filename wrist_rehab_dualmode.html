@@ -557,6 +557,7 @@
             <div class="emg-row" data-on="setup">
                 <button id="pvToggle" disabled>信号を確認</button>
             </div>
+            <div class="emg-row"><label>筋電の縦軸 <select id="emgScale"></select></label></div>
             <canvas id="emgWave"></canvas>
         </div>
 
@@ -2775,6 +2776,24 @@ const EMGAN = (function () {
     const WIN_MS = 10000;               // 表示する長さ
     const LAG_MS = 300;                 // データが届くのを待つ分だけ遅らせて表示する
     const CH_COLORS = ['#2563eb', '#dc2626', '#059669', '#7c3aed', '#d97706', '#0891b2'];
+    // 縦軸は固定（12-20 ユーザーの指示。以前は直近 10 秒の最大に合わせて描くたびに変わり、流れている波形が伸び縮みして見えた）。
+    //   筋電：大きさの違いがひと目で分かるよう、既定は BITalino の測定範囲いっぱい（±1.64mV）の ±1.6mV。弱い信号は平らに近く見えてよい。
+    //         「筋電の縦軸」で切り替え（全チャンネル共通）。RMS の段の上端はその 1/5（12-16 の記録で RMS の最大は生波形の最大のおよそ 1/5）
+    //   デバイス：角度＝指令値の範囲（中心・掌屈端・背屈端）±5°、トルク＝強度の上限 ×1.6 の上下対称（PMX は指令より 30〜40% 大きく出る。analyze.py と同じ考え方）
+    const SCALE_STORE = 'wristRehab.emgScale.v1';
+    const EMG_SCALES = [1.6, 1, 0.5, 0.2, 0.1];   // ±mV
+    const WAVE_TQ_FULL = 2000;                     // 強度 100% のトルク [mNm]（ファームの MAX_TORQUE_MNM）
+    let emgScale = EMG_SCALES[0];
+    (() => {
+        const sel = $('emgScale');
+        if (!DEMO) { try { const v = +localStorage.getItem(SCALE_STORE); if (EMG_SCALES.includes(v)) emgScale = v; } catch (_) { /* 無視 */ } }
+        for (const v of EMG_SCALES) sel.add(new Option(`±${v} mV`, String(v), false, v === emgScale));
+        sel.addEventListener('change', () => {
+            emgScale = +sel.value;
+            if (!DEMO) { try { localStorage.setItem(SCALE_STORE, String(emgScale)); } catch (_) { /* 無視 */ } }
+            drawWave();
+        });
+    })();
     // 波形の段の数（BITalino のチャンネル＋RMS、デバイスの角度・トルク）。表示の元（disp）は記録中か信号の確認中だけある
     function panelCount() { return disp ? (disp.parser && ring ? disp.chList.length + 1 : 0) + (disp.dev ? 2 : 0) : 0; }
     function setCanvasHeight() { $('emgWave').style.height = `${Math.max(2, panelCount()) * 75 + 22}px`; }
@@ -2825,17 +2844,16 @@ const EMGAN = (function () {
             const iMax = disp.parser.index, iMin = Math.max(0, iMax - ringLen + 1);
             const idxAt = (t) => Math.floor((t - off) / per);
             const name = (c) => chNames[c] ? `A${chList[c] + 1}（${chNames[c]}）` : `A${chList[c] + 1}`;
+            const amp = emgScale;   // 固定の縦軸（上の「縦軸は固定」）。はみ出す分は枠の端で切る
             for (let c = 0; c < chList.length; c++, p++) {
-                let amp = 0.1;
                 const lo = new Float32Array(W).fill(NaN), hi = new Float32Array(W).fill(NaN);
                 for (let x = 0; x < W; x++) {
                     const a = Math.max(iMin, idxAt(tA + x / W * WIN_MS)), b = Math.min(iMax, idxAt(tA + (x + 1) / W * WIN_MS));
                     let l = Infinity, h = -Infinity;
                     for (let i = a; i <= b; i++) { const v = ring[c][i % ringLen]; if (v < l) l = v; if (v > h) h = v; }
-                    if (l <= h) { lo[x] = l; hi[x] = h; amp = Math.max(amp, -l, h); }
+                    if (l <= h) { lo[x] = l; hi[x] = h; }
                 }
-                amp = Math.min(amp * 1.1, 1.7);
-                const y0 = frame(`${name(c)}  ±${amp.toFixed(2)} mV`), mid = y0 + ph / 2;
+                const y0 = frame(`${name(c)}  ±${amp} mV`), mid = y0 + ph / 2;
                 g.strokeStyle = '#d9e2ec'; g.beginPath(); g.moveTo(0, mid); g.lineTo(W, mid); g.stroke();
                 g.strokeStyle = CH_COLORS[c]; g.beginPath();
                 for (let x = 0; x < W; x++) {
@@ -2845,20 +2863,19 @@ const EMGAN = (function () {
                 }
                 g.stroke();
             }
-            let rmax = 0.02;
+            const rmax = emgScale / 5;   // 固定（生波形の縦軸の 1/5）
             const rv = chList.map(() => new Float32Array(W).fill(NaN));
             for (let x = 0; x < W; x++) {
                 const i = Math.min(iMax, idxAt(tA + (x + 1) / W * WIN_MS));
                 if (i < iMin) continue;
-                for (let c = 0; c < chList.length; c++) { const v = rmsRing[c][i % ringLen]; rv[c][x] = v; rmax = Math.max(rmax, v); }
+                for (let c = 0; c < chList.length; c++) rv[c][x] = rmsRing[c][i % ringLen];
             }
-            rmax *= 1.1;
-            const y0 = frame(`RMS 250ms  0〜${rmax.toFixed(3)} mV`), yb = y0 + ph - 4;
+            const y0 = frame(`RMS 250ms  0〜${+rmax.toFixed(3)} mV`), yb = y0 + ph - 4;
             for (let c = 0; c < chList.length; c++) {
                 g.strokeStyle = CH_COLORS[c]; g.lineWidth = 1.5; g.beginPath(); let started = false;
                 for (let x = 0; x < W; x++) {
                     if (Number.isNaN(rv[c][x])) { started = false; continue; }
-                    const y = yb - rv[c][x] / rmax * (ph - 18);
+                    const y = yb - Math.min(rv[c][x], rmax) / rmax * (ph - 18);
                     if (started) g.lineTo(x, y); else { g.moveTo(x, y); started = true; }
                 }
                 g.stroke(); g.lineWidth = 1;
@@ -2870,20 +2887,27 @@ const EMGAN = (function () {
             let j = devRows.length - 1;
             while (j > 0 && devRows[j].tMs + off > tA - 200) j--;
             const pts = devRows.slice(j).filter((r) => r.tMs + off <= tB + 200);
+            // 縦軸は直近の動作中の指令値（M）から決めて固定（上の「縦軸は固定」）。指令値が無いうちはサーボの動作範囲と強度 100%
+            let m = null;
+            for (let k = devParams.length - 1; k >= 0 && !m; k--) if (devParams[k].mode) m = devParams[k];
+            if (!m && devLastM && devLastM.mode) m = devLastM;
+            let aLo = -90, aHi = 70, tq = WAVE_TQ_FULL * 1.6;   // -90/70 はサーボの動作範囲（SERVO_MIN_DEG / SERVO_MAX_DEG）
+            if (m) {
+                const center = m.mode === 1 ? m.offsetAngle : 0;   // アシストの中心は 0°（ファームの初期位置）
+                aLo = Math.min(m.a1, m.a2, center) - 5; aHi = Math.max(m.a1, m.a2, center) + 5;
+                tq = Math.max(100, Math.max(m.palmarPower, m.dorsalPower) * WAVE_TQ_FULL / 100 * 1.6);
+            }
             const series = [
-                { key: 'pos', scale: 1 / POS_SCALE, unit: '°', label: '角度', minSpan: 10, color: '#1f2933' },
-                { key: 'torque', scale: 1, unit: 'mNm', label: 'トルク', minSpan: 200, color: '#b45309' },
+                { key: 'pos', scale: 1 / POS_SCALE, unit: '°', label: '角度', lo: aLo, hi: aHi, color: '#1f2933' },
+                { key: 'torque', scale: 1, unit: 'mNm', label: 'トルク', lo: -tq, hi: tq, color: '#b45309' },
             ];
             for (const sr of series) {
-                let mn = Infinity, mx = -Infinity;
-                for (const r of pts) { const v = r[sr.key] * sr.scale; mn = Math.min(mn, v); mx = Math.max(mx, v); }
-                if (!Number.isFinite(mn)) { mn = -sr.minSpan / 2; mx = sr.minSpan / 2; }
-                const c0 = (mn + mx) / 2, span = Math.max(sr.minSpan, (mx - mn) * 1.2);
-                const lo = c0 - span / 2, hi = c0 + span / 2;
+                const lo = sr.lo, hi = sr.hi;
                 const y0 = frame(`デバイス ${sr.label}  ${lo.toFixed(0)}〜${hi.toFixed(0)} ${sr.unit}`);
                 g.strokeStyle = sr.color; g.lineWidth = 1.5; g.beginPath(); let started = false, prevT = null;
                 for (const r of pts) {
-                    const x = xOf(r.tMs + off), y = y0 + ph - 4 - (r[sr.key] * sr.scale - lo) / (hi - lo) * (ph - 18);
+                    const v = Math.min(hi, Math.max(lo, r[sr.key] * sr.scale));   // はみ出す分は枠の端で切る
+                    const x = xOf(r.tMs + off), y = y0 + ph - 4 - (v - lo) / (hi - lo) * (ph - 18);
                     if (started && r.tMs - prevT < 500) g.lineTo(x, y); else { g.moveTo(x, y); started = true; }   // 中立化などの空白はつながない
                     prevT = r.tMs;
                 }
