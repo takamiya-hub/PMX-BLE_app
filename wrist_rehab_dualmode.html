@@ -2079,7 +2079,8 @@ const EMGAN = (function () {
         };
     }
 
-    return { analyze, C, PHASE_NAMES, SECTIONS, summary, condKey };
+    // fftInPlace・detectMains は波形の表示（確認画面の RMS）でも電源周波数の判定に使う（12-22）
+    return { analyze, C, PHASE_NAMES, SECTIONS, summary, condKey, fftInPlace, detectMains };
 })();
 // ==ANALYSIS-END==
 
@@ -2317,20 +2318,81 @@ const EMGAN = (function () {
     }
 
     // ---- 表示用のリングバッファ（サンプル番号で引く。直近 12 秒） ----
-    let ring = null, rmsRing = null, sqRing = null, ringLen = 0, rmsWin = 1;
-    let btMean = [], btSqSum = [], btMeanInit = false;
+    // 生波形の段：1 秒の指数平均を引いただけの値（電源ノイズや基線の揺れも見えるので、電極の付き具合の確認に使う）。
+    // RMS の段：結果のレポートの包絡線と同じ計算に近づける（12-22 ユーザーの指示。docs/筋電同時記録_設計検討.md §3.12 ⑩）。
+    //   ・フィルタ：レポートは記録全体を FFT で処理する（20〜450Hz を通し、電源の周波数とその倍数の ±1Hz を落とす。EMGAN.C）。
+    //     受け取りながらは同じことができないので、同じ周波数を落とす IIR で近似する：4 次バターワースの高域通過 20Hz・低域通過 450Hz、
+    //     電源の周波数とその倍数のノッチ（幅 3Hz）。電源の周波数はレポートと同じ判定（EMGAN.detectMains）で、直近約 4 秒から 10 秒ごとに決める
+    //   ・窓：レポートと同じ 200ms・中心合わせ・矩形（サンプル n の値は n-100 … n+99 の 2 乗平均の平方根）。
+    //     画面は LAG_MS だけ遅らせて描くので、先の 100ms も届いている
+    //   12-16 の 3 記録・6 チャンネルで、レポートの包絡線との比は平均 1.00〜1.02・P95 1.00〜1.03、各時刻のずれは中央値 1.2〜1.6%
+    //   （以前の「1 秒の平均を引いた値の直近 250ms」は、弱いチャンネルで平均 1.9〜2.8 倍に出ていた）
+    const DISP_ENV_W = Math.round(EMGAN.C.ENV_WIN_MS * RATE / 1000);   // 200 サンプル
+    const DISP_ENV_LEAD = DISP_ENV_W - 1 - Math.floor(DISP_ENV_W / 2);   // 99：サンプル i が届いた時点で値が決まるのは i-99 の包絡線
+    const DISP_NOTCH_BW_HZ = 3;          // ノッチの幅（-3dB）[Hz]。レポートは ±1Hz を落とし ±3Hz で元に戻る
+    const DISP_MAINS_N = 4096;           // 電源周波数の判定に使うサンプル数（約 4 秒）
+    const DISP_MAINS_EVERY = 10 * RATE;  // 判定の間隔 [サンプル]
+    let ring = null, envRing = null, sqRing = null, ringLen = 0;
+    let btMean = [], sqSum = [], fz = [], btMeanInit = false;
+    let dispMains = 50, dispStages = null, nextMainsCheck = 0, mainsCandidate = 0;
+    // 双 2 次フィルタの係数 [b0, b1, b2, a1, a2]（a0 で割った値。RBJ Audio EQ Cookbook の式）
+    function biquad(type, f0, q) {
+        const w = 2 * Math.PI * f0 / RATE, cw = Math.cos(w), al = Math.sin(w) / (2 * q);
+        const b = type === 'hp' ? [(1 + cw) / 2, -(1 + cw), (1 + cw) / 2]
+                : type === 'lp' ? [(1 - cw) / 2, 1 - cw, (1 - cw) / 2]
+                : [1, -2 * cw, 1];                                   // notch（q＝中心周波数 ÷ 幅）
+        const a0 = 1 + al;
+        return [b[0] / a0, b[1] / a0, b[2] / a0, -2 * cw / a0, (1 - al) / a0];
+    }
+    // 表示用フィルタの段を作る。高域通過・低域通過（先頭 4 段）の内部状態は残し、ノッチの段だけ 0 から始める
+    // （電源の周波数が変わったときに波形が乱れるのを小さくするため。最初は全段 0）
+    function dispFilterSetup(mains) {
+        const C = EMGAN.C, Q4 = [0.5411961, 1.3065630];   // 4 次バターワースを 2 段に分けたときの Q
+        dispMains = mains;
+        dispStages = [biquad('hp', C.BAND_LO_HZ, Q4[0]), biquad('hp', C.BAND_LO_HZ, Q4[1]),
+                      biquad('lp', C.BAND_HI_HZ, Q4[0]), biquad('lp', C.BAND_HI_HZ, Q4[1])];
+        for (let h = mains; h < RATE / 2; h += mains) dispStages.push(biquad('notch', h, h / DISP_NOTCH_BW_HZ));
+        for (let c = 0; c < fz.length; c++) {
+            const z = new Float64Array(2 * dispStages.length);
+            if (fz[c]) z.set(fz[c].subarray(0, 8));
+            fz[c] = z;
+        }
+    }
+    // 直近 DISP_MAINS_N サンプル（生波形の段の値）で電源周波数を判定し、今と違う判定が 2 回続いたらフィルタを作り直す
+    // （電源ノイズがほとんどない記録では判定が揺れる。12-16 の 001625 では 1 回ごとに切り替えると 6 分で 4 回変わった）。
+    // レポートと同じく最初の 2 チャンネルを組にした FFT で判定する（EMGAN の filterChannels）
+    function dispCheckMains(iLast) {
+        const N = DISP_MAINS_N, re = new Float64Array(N), im = new Float64Array(N);
+        const twc = new Float64Array(N / 2), tws = new Float64Array(N / 2);
+        for (let k = 0; k < N / 2; k++) { twc[k] = Math.cos(2 * Math.PI * k / N); tws[k] = Math.sin(2 * Math.PI * k / N); }
+        const fill = (dst, c) => {
+            let s = 0;
+            for (let j = 0; j < N; j++) { dst[j] = ring[c][(iLast - N + 1 + j) % ringLen]; s += dst[j]; }
+            for (let j = 0; j < N; j++) dst[j] -= s / N;
+        };
+        fill(re, 0);
+        if (ring.length > 1) fill(im, 1);
+        EMGAN.fftInPlace(re, im, false, twc, tws);
+        const m = EMGAN.detectMains(re, im, N, RATE).mains;
+        if (m === dispMains) mainsCandidate = 0;
+        else if (m === mainsCandidate) { mainsCandidate = 0; dispFilterSetup(m); }
+        else mainsCandidate = m;
+    }
     function displayInit(n) {
-        ringLen = 12 * RATE; rmsWin = Math.round(RATE / 4);
-        ring = []; rmsRing = []; sqRing = []; btMean = []; btSqSum = [];
+        ringLen = 12 * RATE;
+        ring = []; envRing = []; sqRing = []; btMean = []; sqSum = []; fz = [];
         for (let c = 0; c < n; c++) {
-            ring.push(new Float32Array(ringLen)); rmsRing.push(new Float32Array(ringLen)); sqRing.push(new Float64Array(ringLen));
-            btMean.push(0); btSqSum.push(0);
+            ring.push(new Float32Array(ringLen)); envRing.push(new Float32Array(ringLen)); sqRing.push(new Float64Array(ringLen));
+            btMean.push(0); sqSum.push(0); fz.push(null);
         }
         btMeanInit = false;
+        dispFilterSetup(50);                 // 判定できるまではレポートの判定の既定と同じ 50Hz
+        nextMainsCheck = DISP_MAINS_N - 1; mainsCandidate = 0;
     }
     // サンプル番号 i の値を表示用バッファに入れる（vals が null なら取りこぼし。0 として扱う）
     function pushDisplay(i, vals) {
-        const k = i % ringLen, kOld = (i - rmsWin) % ringLen, a = 1 / RATE;
+        const k = i % ringLen, kOld = (i - DISP_ENV_W) % ringLen, a = 1 / RATE;
+        const n = i - DISP_ENV_LEAD, ns = dispStages.length;
         for (let c = 0; c < disp.chList.length; c++) {
             let x = 0;
             if (vals) {
@@ -2340,12 +2402,22 @@ const EMGAN = (function () {
                 x = v - btMean[c];
             }
             ring[c][k] = x;
-            const sq = x * x;
-            btSqSum[c] += sq - (i >= rmsWin ? sqRing[c][kOld] : 0);
+            // RMS の段：IIR（直接形 II 転置）→ 2 乗 → 直近 200 サンプルの和 → 中心の時刻 n の包絡線
+            let y = x;
+            const z = fz[c];
+            for (let s = 0; s < ns; s++) {
+                const q = dispStages[s], o = q[0] * y + z[2 * s];
+                z[2 * s] = q[1] * y - q[3] * o + z[2 * s + 1];
+                z[2 * s + 1] = q[2] * y - q[4] * o;
+                y = o;
+            }
+            const sq = y * y;
+            sqSum[c] += sq - (i >= DISP_ENV_W ? sqRing[c][kOld] : 0);
             sqRing[c][k] = sq;
-            rmsRing[c][k] = Math.sqrt(Math.max(0, btSqSum[c]) / rmsWin);
+            if (n >= 0) envRing[c][n % ringLen] = Math.sqrt(Math.max(0, sqSum[c]) / DISP_ENV_W);
         }
         if (vals) btMeanInit = true;
+        if (i >= nextMainsCheck) { nextMainsCheck = i + DISP_MAINS_EVERY; dispCheckMains(i); }
     }
     // 1 フレームを受け取ったとき（dig の bit4 に resync の印を入れる）
     function onBtFrame(idx, seq, dig, vals, arrival, gap, resync) {
@@ -2865,12 +2937,14 @@ const EMGAN = (function () {
             }
             const rmax = emgScale / 5;   // 固定（生波形の縦軸の 1/5）
             const rv = chList.map(() => new Float32Array(W).fill(NaN));
+            // 包絡線の値が決まっているのは iMax − DISP_ENV_LEAD まで（窓の後ろ半分が届いてから）。LAG_MS の遅れがあるので通常は右端まで届いている
+            const iEnvMax = iMax - DISP_ENV_LEAD;
             for (let x = 0; x < W; x++) {
-                const i = Math.min(iMax, idxAt(tA + (x + 1) / W * WIN_MS));
+                const i = Math.min(iEnvMax, idxAt(tA + (x + 1) / W * WIN_MS));
                 if (i < iMin) continue;
-                for (let c = 0; c < chList.length; c++) rv[c][x] = rmsRing[c][i % ringLen];
+                for (let c = 0; c < chList.length; c++) rv[c][x] = envRing[c][i % ringLen];
             }
-            const y0 = frame(`RMS 250ms  0〜${+rmax.toFixed(3)} mV`), yb = y0 + ph - 4;
+            const y0 = frame(`RMS 200ms  0〜${+rmax.toFixed(3)} mV`), yb = y0 + ph - 4;
             for (let c = 0; c < chList.length; c++) {
                 g.strokeStyle = CH_COLORS[c]; g.lineWidth = 1.5; g.beginPath(); let started = false;
                 for (let x = 0; x < W; x++) {
