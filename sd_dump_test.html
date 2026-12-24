@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDカード吸い出し テスト</title>
+<style>
+  :root {
+    --bg: #f5f7fa; --card: #ffffff; --text: #1f2933; --muted: #616e7c;
+    --accent: #2563eb; --ok: #15803d; --ng: #b91c1c; --warn: #b45309; --line: #d9e2ec;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Segoe UI", "Hiragino Sans", "Yu Gothic UI", sans-serif;
+         background: var(--bg); color: var(--text); font-size: 15px; line-height: 1.6; }
+  main { max-width: 920px; margin: 0 auto; padding: 20px 16px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+          padding: 16px 18px; margin-bottom: 14px; }
+  .card h2 { font-size: 16px; margin: 0 0 10px; }
+  ol { margin: 0; padding-left: 1.4em; }
+  .warn { background: #fff7ed; border-color: #fed7aa; color: var(--warn); }
+  .hidden { display: none; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 6px 0; }
+  .row > label.title { min-width: 120px; font-weight: 600; }
+  select { font-size: 15px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; }
+  .hint { color: var(--muted); font-size: 13px; }
+  .buttons { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+  button { font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--accent);
+           background: #fff; color: var(--accent); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; }
+  button.danger { border-color: var(--ng); color: var(--ng); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  .status { font-weight: 600; }
+  .status.ok { color: var(--ok); } .status.ng { color: var(--ng); }
+  .bar { height: 14px; background: #e4e7eb; border-radius: 7px; overflow: hidden; margin: 8px 0 4px; }
+  .bar > div { height: 100%; width: 0%; background: var(--accent); transition: width .2s; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 5px 6px; text-align: right; white-space: nowrap; }
+  th { background: #f0f4f8; font-weight: 600; }
+  td.l, th.l { text-align: left; }
+  td.c, th.c { text-align: center; }
+  td.ok { color: var(--ok); font-weight: 600; } td.ng { color: var(--ng); font-weight: 600; }
+  td.mono { font-family: Consolas, monospace; font-size: 12px; }
+  .tablewrap { overflow-x: auto; max-height: 420px; overflow-y: auto; }
+  #log { width: 100%; height: 170px; font-family: Consolas, monospace; font-size: 12px;
+         border: 1px solid var(--line); border-radius: 6px; padding: 6px; resize: vertical; }
+</style>
+</head>
+<body>
+<main>
+  <h1>SDカード吸い出し テスト</h1>
+  <p class="sub">デバイスの SD カードの中身を、カードを抜かずに USB で PC へ取り出します（サーボは動きません。カードは読むだけです）。</p>
+
+  <div id="unsupported" class="card warn hidden">
+    このブラウザは USB シリアル通信（Web Serial）に対応していません。<b>PC版の Google Chrome または Microsoft Edge</b> で開いてください。
+  </div>
+
+  <div class="card">
+    <h2>手順</h2>
+    <ol>
+      <li>試験用スケッチ <code>PMX_SdDumpTest.ino</code> を書き込んだ Arduino を USB で PC につなぐ（バッテリーは OFF）。Arduino IDE は閉じておく</li>
+      <li>「デバイスに接続」→ 一覧から UNO R4 WiFi を選ぶ</li>
+      <li>「カードの中身を読む」で一覧を出し、取り出すファイルを選ぶ</li>
+      <li>「選んだファイルを取り出す」で保存先フォルダを選ぶ。その中に <code>sd_日付_時刻</code> フォルダを作り、カードと同じフォルダ構成で保存する</li>
+    </ol>
+  </div>
+
+  <div class="card">
+    <h2>1. 接続</h2>
+    <div class="row">
+      <button id="btnConnect" class="primary">デバイスに接続</button>
+      <span>状態：<span id="connStatus" class="status">未接続</span></span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. カードの中身</h2>
+    <div class="buttons">
+      <button id="btnList" disabled>カードの中身を読む</button>
+    </div>
+    <div class="hint" id="listInfo"></div>
+    <div class="tablewrap" id="listWrap">
+      <table>
+        <thead>
+          <tr><th class="c"><input type="checkbox" id="chkAll" title="すべて選ぶ／外す"></th>
+              <th class="l">ファイル</th><th>サイズ</th></tr>
+        </thead>
+        <tbody id="listBody"><tr><td class="l" colspan="3">まだ読んでいません</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3. 取り出し</h2>
+    <div class="row">
+      <label class="title" for="selBaud">通信速度 [bps]</label>
+      <select id="selBaud"></select>
+      <span class="hint" id="rateHint"></span>
+    </div>
+    <div class="buttons">
+      <button id="btnGet" class="primary" disabled>選んだファイルを取り出す（保存先フォルダを選ぶ）</button>
+      <button id="btnAbort" class="danger" disabled>中止</button>
+    </div>
+    <div class="hint" id="lastDirInfo"></div>
+    <div class="bar"><div id="barFill"></div></div>
+    <div id="progressText" class="hint">待機中</div>
+  </div>
+
+  <div class="card">
+    <h2>4. 結果</h2>
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr><th class="l">ファイル</th><th class="l">結果</th><th>サイズ</th><th>時間[s]</th>
+              <th>実効[kB/s]</th><th>やり直し</th><th class="l">SHA-256（先頭16桁）</th></tr>
+        </thead>
+        <tbody id="resultBody"><tr><td class="l" colspan="7">まだ結果はありません</td></tr></tbody>
+      </table>
+    </div>
+    <p class="hint">同じ内容が保存先の <code>dump_summary.csv</code> にも残ります（SHA-256 は全桁）。カードリーダーで写したファイルと突き合わせるときは、PowerShell の <code>Get-FileHash ファイル名</code> の値と比べてください。</p>
+  </div>
+
+  <div class="card">
+    <h2>ログ</h2>
+    <textarea id="log" readonly></textarea>
+  </div>
+</main>
+
+<script>
+'use strict';
+
+// ===== スケッチ PMX_SdDumpTest.ino と必ず一致させる定数 =====
+// ※ 1200 / 2400 bps は ESP32-S3 側でリセットに使われるため絶対に入れない。3000000 は受信途絶のため使わない（12-10）
+const ALLOWED_BAUDS = [115200, 230400, 460800, 921600, 1000000, 1500000, 2000000];
+const DEFAULT_BAUD = 115200;          // スケッチの起動時・自動復帰時の速度
+const GET_BAUD_DEFAULT = 921600;      // 取り出しの既定（12-10 に 20MB を誤り0で完走した速度）
+const PAYLOAD_BYTES = 512, BLOCK_BYTES = 516;
+const SKETCH_NAME = 'PMX_SdDumpTest'; // I コマンドの応答に入る名前
+const ARDUINO_VID = 0x2341;           // Arduino公式VID（eval/data_logger.py の自動検出と同じ）
+const IDLE_TIMEOUT_MS = 3000;         // 転送中にこの時間データが来なければ「受信途絶」
+const LIST_LINE_TIMEOUT_MS = 6000;    // 一覧の1行を待つ上限（カードがないと初期化に約2秒かかる）
+const MAX_RETRY_SAME_BLOCK = 5;       // 同じブロックでのやり直しがこの回数を超えたら、そのファイルはあきらめる
+
+// ===== 画面要素 =====
+const $ = (id) => document.getElementById(id);
+const logBox = $('log');
+
+// ログ欄に時刻付きで1行追加する
+function log(msg) {
+  const t = new Date().toLocaleTimeString('ja-JP');
+  logBox.value += `[${t}] ${msg}\n`;
+  logBox.scrollTop = logBox.scrollHeight;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// バイト数を読みやすい単位にする
+function fmtBytes(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+// 秒数を「◯分◯秒」形式にする
+function fmtDuration(sec) {
+  if (!isFinite(sec)) return '—';
+  sec = Math.round(sec);
+  const m = Math.floor(sec / 60), s = sec % 60;
+  return m > 0 ? `${m}分${s}秒` : `${s}秒`;
+}
+// HTML に入れる文字列の特殊文字を無害化する（カード上のファイル名をそのまま表に出すため）
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ===== 前回の保存先フォルダを覚える（IndexedDB。usb_speed_test.html と同じ仕組み） =====
+const IDB_NAME = 'pmx-sd-dump', IDB_STORE = 'kv', IDB_KEY_DIR = 'lastDir';
+let lastDirHandle = null;
+
+// IndexedDB を開く（初回はストアを作る）
+function idbOpen() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(IDB_STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+// key の値を読む（失敗したら undefined）
+async function idbGet(key) {
+  try {
+    const db = await idbOpen();
+    return await new Promise((resolve, reject) => {
+      const req = db.transaction(IDB_STORE, 'readonly').objectStore(IDB_STORE).get(key);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (e) { return undefined; }
+}
+// key に値を書く（失敗しても動作は続ける）
+async function idbSet(key, value) {
+  try {
+    const db = await idbOpen();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(value, key);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (e) { log('保存先フォルダを記憶できませんでした：' + e.message); }
+}
+// 前回の保存先の表示を更新する
+function showLastDir() {
+  $('lastDirInfo').textContent = lastDirHandle ? `前回の保存先：${lastDirHandle.name}` : '';
+}
+// 保存先フォルダを選ぶ。前回のフォルダがあればそこを開いた状態で始める
+async function pickSaveDir() {
+  const opts = { id: 'pmx-sd-dump', mode: 'readwrite' };
+  let dir;
+  if (lastDirHandle) {
+    try {
+      dir = await window.showDirectoryPicker({ ...opts, startIn: lastDirHandle });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      dir = await window.showDirectoryPicker(opts);   // 前回のフォルダが消された等
+    }
+  } else {
+    dir = await window.showDirectoryPicker(opts);
+  }
+  lastDirHandle = dir;
+  showLastDir();
+  await idbSet(IDB_KEY_DIR, dir);
+  return dir;
+}
+
+// ===== CRC-16/CCITT-FALSE（スケッチと同じ） =====
+const CRC_TABLE = (() => {
+  const t = new Uint16Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i << 8;
+    for (let b = 0; b < 8; b++) c = (c & 0x8000) ? ((c << 1) ^ 0x1021) & 0xFFFF : (c << 1) & 0xFFFF;
+    t[i] = c;
+  }
+  return t;
+})();
+// data[0..len) の CRC を返す
+function crc16(data, len) {
+  let crc = 0xFFFF;
+  for (let i = 0; i < len; i++) crc = ((crc << 8) ^ CRC_TABLE[((crc >> 8) ^ data[i]) & 0xFF]) & 0xFFFF;
+  return crc;
+}
+
+// ===== シリアルポートの読み書きをまとめたクラス（usb_speed_test.html と同じ） =====
+// 受信データを内部の待ち行列にため、「1行読む」「nバイト読む」をタイムアウト付きで行う
+class SerialLink {
+  constructor(port) {
+    this.port = port; this.baud = null; this.isOpen = false;
+    this.reader = null; this.writer = null; this.pending = null;
+    this.chunks = []; this.head = 0; this.len = 0;
+    this.decoder = new TextDecoder(); this.encoder = new TextEncoder();
+  }
+  // 指定の通信速度でポートを開く（受信バッファは大きめにとる）
+  async open(baud) {
+    await this.port.open({ baudRate: baud, bufferSize: 4 * 1024 * 1024 });
+    this.baud = baud; this.isOpen = true;
+    this.reader = this.port.readable.getReader();
+    this.writer = this.port.writable.getWriter();
+    this.pending = null; this.clear();
+  }
+  // ポートを閉じる（読み取り待ちを取り消してから閉じる）
+  async close() {
+    if (!this.isOpen) return;
+    this.isOpen = false;
+    try { await this.reader.cancel(); } catch (e) {}
+    try { if (this.pending) await this.pending; } catch (e) {}
+    try { this.reader.releaseLock(); } catch (e) {}
+    try { this.writer.releaseLock(); } catch (e) {}
+    try { await this.port.close(); } catch (e) {}
+    this.pending = null; this.clear();
+  }
+  clear() { this.chunks = []; this.head = 0; this.len = 0; }
+  // 受信を1回待つ。timeoutMs 以内に何も来なければ false
+  async fill(timeoutMs) {
+    if (!this.pending) this.pending = this.reader.read();
+    let timer;
+    const to = new Promise((r) => { timer = setTimeout(() => r(null), Math.max(1, timeoutMs)); });
+    const r = await Promise.race([this.pending, to]);
+    clearTimeout(timer);
+    if (r === null) return false;
+    this.pending = null;
+    if (r.done) throw new Error('ポートが閉じられました（USBが抜けた可能性があります）');
+    if (r.value && r.value.length) { this.chunks.push(r.value); this.len += r.value.length; }
+    return true;
+  }
+  // 待ち行列の先頭から n バイト取り出す
+  take(n) {
+    const out = new Uint8Array(n);
+    let o = 0;
+    while (o < n) {
+      const c = this.chunks[0];
+      const k = Math.min(c.length - this.head, n - o);
+      out.set(c.subarray(this.head, this.head + k), o);
+      o += k; this.head += k;
+      if (this.head >= c.length) { this.chunks.shift(); this.head = 0; }
+    }
+    this.len -= n;
+    return out;
+  }
+  // 待ち行列内の最初の改行の位置（先頭からのバイト数）。なければ -1
+  newlineIndex() {
+    let pos = 0;
+    for (let ci = 0; ci < this.chunks.length; ci++) {
+      const c = this.chunks[ci], start = (ci === 0) ? this.head : 0;
+      const idx = c.indexOf(10, start);
+      if (idx >= 0) return pos + (idx - start);
+      pos += c.length - start;
+    }
+    return -1;
+  }
+  // 1行読む（改行は除く）。timeoutMs 以内に来なければ null
+  async readLine(timeoutMs) {
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      const i = this.newlineIndex();
+      if (i >= 0) return this.decoder.decode(this.take(i + 1)).replace(/[\r\n]+$/, '');
+      const remain = deadline - performance.now();
+      if (remain <= 0) return null;
+      await this.fill(remain);
+    }
+  }
+  // 先頭が prefixes のどれかで始まる行が来るまで読む（それ以外の行は捨てる）
+  async waitLine(prefixes, timeoutMs) {
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+      const remain = deadline - performance.now();
+      if (remain <= 0) return null;
+      const line = await this.readLine(remain);
+      if (line === null) return null;
+      const s = line.trim();
+      if (prefixes.some((p) => s.startsWith(p))) return s;
+    }
+  }
+  // n バイト読む。idleTimeoutMs の間なにも届かなければ null（受信途絶）
+  async readBytes(n, idleTimeoutMs) {
+    while (this.len < n) {
+      if (!(await this.fill(idleTimeoutMs))) return null;
+    }
+    return this.take(n);
+  }
+  // ms の間に届いたものを捨てる（速度切替直後・中止直後のゴミ取り）
+  async discardFor(ms) {
+    const end = performance.now() + ms;
+    while (performance.now() < end) await this.fill(end - performance.now());
+    this.clear();
+  }
+  // 文字列を送る
+  async send(text) { await this.writer.write(this.encoder.encode(text)); }
+}
+
+// ===== 状態 =====
+let port = null;          // ユーザーが選んだシリアルポート
+let link = null;          // SerialLink
+let busy = false;         // 一覧・取り出しの実行中
+let abortFlag = false;    // 中止ボタンが押された
+let files = [];           // カードの一覧 [{ path, size }]
+let dirCount = 0;
+let results = [];         // 取り出しの結果（表示用）
+
+// 接続状態の表示を更新する
+function setConn(text, cls) {
+  const el = $('connStatus');
+  el.textContent = text; el.className = 'status' + (cls ? ' ' + cls : '');
+}
+// ボタンの有効・無効を状態に合わせる
+function refreshButtons() {
+  $('btnConnect').disabled = busy;
+  $('btnList').disabled = busy || !port;
+  $('btnGet').disabled = busy || !port || !selectedFiles().length;
+  $('btnAbort').disabled = !busy;
+  $('chkAll').disabled = busy;
+  document.querySelectorAll('.fileChk').forEach((c) => { c.disabled = busy; });
+}
+// 一覧で選ばれているファイル
+function selectedFiles() {
+  return files.filter((f, i) => { const c = $('f_' + i); return c && c.checked; });
+}
+
+// PONG が返るまで P を送る（tries 回まで）。成功時は応答行、失敗時は null
+async function ping(tries) {
+  for (let i = 0; i < tries; i++) {
+    await link.send('\nP\n');
+    const line = await link.waitLine(['PONG'], 500);
+    if (line) return line;
+  }
+  return null;
+}
+
+// スケッチが今どの通信速度で待っているかを探して開く（115200から順に試す）
+async function probe() {
+  const order = [DEFAULT_BAUD, ...ALLOWED_BAUDS.filter((b) => b !== DEFAULT_BAUD)];
+  for (const b of order) {
+    try {
+      await link.open(b);
+    } catch (e) {
+      throw new Error('ポートを開けませんでした。Arduino IDE のシリアルモニタなど、他のソフトが使っていないか確認してください（' + e.message + '）');
+    }
+    await sleep(200);
+    await link.discardFor(100);
+    if (await ping(2)) return b;
+    await link.close();
+  }
+  return null;
+}
+
+// 書き込まれているスケッチが PMX_SdDumpTest か確かめる。違えば false
+async function checkSketch() {
+  await link.send('\nI\n');
+  const line = await link.waitLine(['INFO,', 'ERR'], 2000);
+  const f = line ? line.split(',') : [];
+  if (f[0] !== 'INFO' || f[1] !== SKETCH_NAME) {
+    log(`別のスケッチが書き込まれているようです（応答：${line || 'なし'}）。${SKETCH_NAME}.ino を書き込んでください`);
+    return false;
+  }
+  log(`スケッチ ${SKETCH_NAME} を確認（起動時の SD 初期化：${f[2] === '1' ? '成功' : '失敗'}）`);
+  return true;
+}
+
+// USBが切れた後の後始末：ポートを閉じ、「デバイスに接続」からやり直す状態にする
+async function markLost() {
+  try { if (link) await link.close(); } catch (e) {}
+  port = null;
+  setConn('切断（「デバイスに接続」からやり直してください）', 'ng');
+  refreshButtons();
+}
+// 例外が USB の切断によるものか
+function isLost(e) { return e.name === 'NetworkError' || /lost|閉じられ/.test(e.message); }
+
+// 接続ボタン：ポートを選んで、スケッチと通信できるか確認する
+async function connect() {
+  if (!('serial' in navigator)) return;
+  try {
+    busy = true; refreshButtons();
+    if (link) await link.close();
+    port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ARDUINO_VID }] });
+    link = new SerialLink(port);
+    setConn('確認中…');
+    const b = await probe();
+    if (b === null) {
+      setConn('応答なし（試験用スケッチが書き込まれているか確認）', 'ng');
+      log(`どの通信速度でも PONG が返りませんでした。${SKETCH_NAME}.ino が書き込まれているか確認してください。`);
+      port = null;
+    } else if (!(await checkSketch())) {
+      setConn('別のスケッチ', 'ng');
+      await link.close();
+      port = null;
+    } else {
+      // 前回の取り出しが途中で終わり、高速のまま残っていた場合は 115200 に戻す
+      if (b !== DEFAULT_BAUD) await switchBaud(DEFAULT_BAUD);
+      setConn(`接続済み（${link.baud.toLocaleString()} bps）`, 'ok');
+      log('接続しました');
+    }
+  } catch (e) {
+    if (e.name === 'NotFoundError') log('ポートの選択がキャンセルされました');
+    else { log('接続エラー：' + e.message); setConn('エラー', 'ng'); }
+  } finally {
+    busy = false; refreshButtons();
+  }
+}
+
+// 通信速度を b に切り替える。成功で true、スケッチが115200へ戻った場合は false、通信不能なら例外
+async function switchBaud(b) {
+  if (link.baud === b) return true;
+  await link.send(`\nB,${b}\n`);
+  const ok = await link.waitLine(['OK,', 'ERR'], 1500);
+  if (!ok || !ok.startsWith('OK,')) throw new Error(`速度切替コマンドが受け付けられませんでした（${ok || '応答なし'}）`);
+  await sleep(60);
+  await link.close();
+  await link.open(b);
+  await sleep(200);
+  await link.discardFor(100);
+  if (await ping(5)) return true;
+
+  // PC側の速度に追従できなかった → スケッチは8秒後に115200へ自動復帰するので、それを待つ
+  log(`${b} bps への切替を確認できませんでした。スケッチの自動復帰（115200 bps）を待ちます…`);
+  await link.close();
+  await link.open(DEFAULT_BAUD);
+  const t0 = performance.now();
+  while (performance.now() - t0 < 12000) {
+    if (await ping(1)) { log('115200 bps で復帰しました'); return false; }
+  }
+  throw new Error('デバイスと通信できなくなりました。USBケーブルを挿し直してから「デバイスに接続」をやり直してください');
+}
+
+// ===== 一覧 =====
+// 「カードの中身を読む」：L を送り、FILE/DIR 行を集めて表にする
+async function readList() {
+  busy = true; refreshButtons();
+  try {
+    if (link.baud !== DEFAULT_BAUD) await switchBaud(DEFAULT_BAUD);
+    await link.discardFor(50);
+    await link.send('\nL\n');
+    const head = await link.waitLine(['LIST', 'ERR'], LIST_LINE_TIMEOUT_MS);
+    if (head !== 'LIST') {
+      $('listInfo').textContent = head === 'ERR,SD'
+        ? 'SD カードを読めません（カードの差し込み・配線を確認）'
+        : `一覧を受け取れませんでした（${head || '応答なし'}）`;
+      log('一覧の取得に失敗：' + (head || '応答なし'));
+      return;
+    }
+    const got = [];
+    let dirs = 0, endLine = null;
+    for (;;) {
+      const line = await link.readLine(LIST_LINE_TIMEOUT_MS);
+      if (line === null) break;
+      const s = line.trim();
+      if (s.startsWith('LEND,')) { endLine = s; break; }
+      if (s.startsWith('DIR,')) { dirs++; continue; }
+      if (s.startsWith('FILE,')) {
+        // FILE,<パス>,<サイズ>。8.3 形式の名前にはカンマが入らないので、最後のカンマで区切る
+        const body = s.slice(5), k = body.lastIndexOf(',');
+        got.push({ path: body.slice(0, k), size: Number(body.slice(k + 1)) });
+      }
+    }
+    if (!endLine) log('一覧の終わり（LEND）を受け取れませんでした。途中までを表示します');
+    else {
+      const [, nf, nd] = endLine.split(',').map(Number);
+      if (nf !== got.length || nd !== dirs) log(`一覧の件数が合いません（受信 ファイル${got.length}・フォルダ${dirs}／デバイス ファイル${nf}・フォルダ${nd}）`);
+    }
+    got.sort((a, b) => a.path.localeCompare(b.path));
+    files = got; dirCount = dirs;
+    renderList();
+    const total = files.reduce((s, f) => s + f.size, 0);
+    $('listInfo').textContent = `ファイル ${files.length}・フォルダ ${dirs}、合計 ${fmtBytes(total)}`;
+    log(`一覧：ファイル ${files.length}・フォルダ ${dirs}、合計 ${total.toLocaleString()} B`);
+  } catch (e) {
+    log('一覧のエラー：' + e.message);
+    if (isLost(e)) await markLost();
+  } finally {
+    busy = false; refreshButtons(); updateRateHint();
+  }
+}
+
+// 一覧の表を描き直す（はじめはすべて選択）
+function renderList() {
+  const tb = $('listBody');
+  if (!files.length) { tb.innerHTML = '<tr><td class="l" colspan="3">ファイルはありません</td></tr>'; $('chkAll').checked = false; return; }
+  tb.innerHTML = files.map((f, i) =>
+    `<tr><td class="c"><input type="checkbox" class="fileChk" id="f_${i}" checked></td>` +
+    `<td class="l"><label for="f_${i}">${esc(f.path)}</label></td><td>${fmtBytes(f.size)}</td></tr>`).join('');
+  $('chkAll').checked = true;
+  document.querySelectorAll('.fileChk').forEach((c) => c.addEventListener('change', () => { refreshButtons(); updateRateHint(); }));
+}
+
+// 選んだファイルの合計と、選んだ速度での所要時間の目安を出す
+// （12-10 の実測では実効速度は理論〔速度÷10〕の約8割。目安なので理論値の 0.8 倍で見積もる）
+function updateRateHint() {
+  const sel = selectedFiles();
+  if (!sel.length) { $('rateHint').textContent = ''; return; }
+  const bytes = sel.reduce((s, f) => s + Math.ceil(f.size / PAYLOAD_BYTES) * BLOCK_BYTES, 0);
+  const rate = Number($('selBaud').value) / 10 * 0.8;
+  $('rateHint').textContent = `選択 ${sel.length} 件・${fmtBytes(sel.reduce((s, f) => s + f.size, 0))}、目安 ${fmtDuration(bytes / rate)}`;
+}
+
+// ===== 取り出し =====
+// 中止・誤りのあと、送信を止めさせて受信を空にし、応答が戻るのを確かめる
+async function resync() {
+  try { await link.send('X'); } catch (e) {}
+  await link.discardFor(1000);
+  if (!(await ping(5))) throw new Error('やり直しの前にデバイスが応答しなくなりました');
+}
+
+// 進捗表示を更新する
+function showProgress(fileIdx, nFiles, path, fileDone, fileSize, doneBytes, totalBytes, t0) {
+  const pct = totalBytes ? (100 * doneBytes) / totalBytes : 100;
+  const sec = (performance.now() - t0) / 1000;
+  const rate = sec > 0 ? doneBytes / sec : 0;
+  $('barFill').style.width = pct.toFixed(1) + '%';
+  $('progressText').textContent =
+    `${fileIdx + 1}/${nFiles}：${path}　${fmtBytes(fileDone)} / ${fmtBytes(fileSize)}` +
+    `　全体 ${pct.toFixed(0)}%　実効 ${(rate / 1000).toFixed(1)} kB/s　残り約 ${fmtDuration(rate > 0 ? (totalBytes - doneBytes) / rate : NaN)}`;
+}
+
+// 1ファイルを受け取る。CRC 誤り・ブロック番号のずれ・受信途絶のときは、そのブロックから要求し直す。
+// 戻り値：{ status, data(Uint8Array|null), sec, retries, err }
+// USB の切断など続けられない例外はそのまま投げる
+async function fetchFile(entry, prog) {
+  const r = { status: '', data: null, sec: 0, retries: 0, err: '' };
+  const payloads = [];       // 確認済みの本体（512B ずつ、順番どおり）
+  let next = 0;              // 次に要求するブロック
+  let size = null;           // SEND 行のサイズ（やり直しの間に変わっていないか確かめる）
+  let lastFail = -1, failsHere = 0;
+  const t0 = performance.now();
+  let lastUi = 0;
+  for (;;) {
+    if (abortFlag) { r.status = '中止'; break; }
+    await link.send(`\nG,${next},${entry.path}\n`);
+    const head = await link.waitLine(['SEND,', 'ERR'], LIST_LINE_TIMEOUT_MS);
+    let fail = null;
+    if (!head) fail = 'SEND 行が来ない';
+    else if (head === 'ERR,SD') fail = 'SD を読めない';
+    else if (head.startsWith('ERR')) { r.status = '開けない'; r.err = head; break; }   // ERR,OPEN・ERR,PARAM はやり直しても同じ
+    let total = 0;
+    if (!fail) {
+      const [, sz, tb, sb] = head.split(',').map(Number);
+      if (sb !== next) { r.status = '開始位置の不一致'; r.err = head; await resync(); break; }
+      if (size !== null && sz !== size) { r.status = 'サイズが変わった'; r.err = `${size}→${sz}`; await resync(); break; }
+      size = sz; total = tb;
+      for (let b = next; b < total; b++) {
+        if (abortFlag) { fail = '中止'; break; }
+        const blk = await link.readBytes(BLOCK_BYTES, IDLE_TIMEOUT_MS);
+        if (!blk) {
+          fail = '受信途絶';
+          // スケッチは読み出し失敗のとき "\nERR,READ,<番号>\n" を送って止まる。届いた分にあれば添える
+          if (link.len > 0) {
+            const rest = link.decoder.decode(link.take(Math.min(link.len, 64))).replace(/[^\x20-\x7E]/g, ' ').trim();
+            if (rest) fail += `（受信：${rest}）`;
+          }
+          break;
+        }
+        const dv = new DataView(blk.buffer);
+        if (crc16(blk, PAYLOAD_BYTES) !== dv.getUint16(PAYLOAD_BYTES + 2, true)) { fail = 'CRC誤り'; break; }
+        if (dv.getUint16(PAYLOAD_BYTES, true) !== (b & 0xFFFF)) { fail = 'ブロック番号のずれ'; break; }
+        payloads.push(blk.subarray(0, PAYLOAD_BYTES));
+        next = b + 1;
+        const now = performance.now();
+        if (now - lastUi > 200) { prog(Math.min(size, next * PAYLOAD_BYTES), next * PAYLOAD_BYTES); lastUi = now; }
+      }
+    }
+    if (!fail) {
+      // 全ブロックを受け取った。END 行は確認用（届かなくても本体は CRC で確かめ済み）
+      const end = await link.waitLine(['END,'], 3000);
+      if (!end) log(`   ${entry.path}：END 行を受け取れませんでした（本体はすべて確認済み）`);
+      r.status = 'OK';
+      break;
+    }
+    if (fail === '中止') { await resync(); r.status = '中止'; break; }
+    // やり直し：同じブロックで続けて失敗するときは上限まで
+    r.retries++;
+    failsHere = (next === lastFail) ? failsHere + 1 : 1;
+    lastFail = next;
+    if (failsHere > MAX_RETRY_SAME_BLOCK) {
+      log(`   ${entry.path}：ブロック ${next} で${fail}（このブロックで ${failsHere} 回目）→ このファイルはあきらめます`);
+      r.status = 'やり直し上限'; r.err = fail; await resync(); break;
+    }
+    log(`   ${entry.path}：ブロック ${next} で${fail} → そこから要求し直します（このブロックで ${failsHere} 回目）`);
+    await resync();
+  }
+  r.sec = (performance.now() - t0) / 1000;
+  if (r.status === 'OK') {
+    // 本体をつなげて、SEND 行のサイズで切り詰める（最後のブロックの 0 埋めを落とす）
+    const data = new Uint8Array(size);
+    let o = 0;
+    for (const p of payloads) {
+      const k = Math.min(PAYLOAD_BYTES, size - o);
+      if (k <= 0) break;
+      data.set(p.subarray(0, k), o); o += k;
+    }
+    r.data = data;
+  }
+  return r;
+}
+
+// バイト列の SHA-256 を16進文字列で返す（カードリーダーで写したファイルとの突き合わせ用）
+async function sha256Hex(u8) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', u8));
+  return Array.from(h, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// カード上のパス（例 /20261215/123456.CSV）と同じ構成で dir の下に保存する
+async function saveFile(dir, path, data) {
+  const parts = path.split('/').filter((s) => s.length);
+  let d = dir;
+  for (let i = 0; i < parts.length - 1; i++) d = await d.getDirectoryHandle(parts[i], { create: true });
+  const fh = await d.getFileHandle(parts[parts.length - 1], { create: true });
+  const w = await fh.createWritable();
+  await w.write(data);
+  await w.close();
+}
+
+// 現在時刻を「YYYYMMDD_HHMMSS」にする（フォルダ名用）
+function stamp() {
+  const d = new Date(), p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+// 結果の表を描き直す
+function renderResults() {
+  const tb = $('resultBody');
+  if (!results.length) { tb.innerHTML = '<tr><td class="l" colspan="7">まだ結果はありません</td></tr>'; return; }
+  tb.innerHTML = results.map((r) => {
+    const cls = r.status === 'OK' ? 'ok' : 'ng';
+    const rate = r.status === 'OK' && r.sec > 0 ? (r.size / r.sec / 1000).toFixed(1) : '—';
+    return `<tr><td class="l">${esc(r.path)}</td><td class="l ${cls}">${esc(r.status)}</td><td>${fmtBytes(r.size)}</td>` +
+      `<td>${r.sec.toFixed(1)}</td><td>${rate}</td><td>${r.retries}</td><td class="l mono">${r.sha ? r.sha.slice(0, 16) : '—'}</td></tr>`;
+  }).join('');
+}
+
+// 結果一覧を CSV で保存する（Excel で文字化けしないよう BOM 付き）
+async function writeSummaryCsv(dir, rows, baud) {
+  const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
+  const head = 'path,result,size_bytes,seconds,effective_kBps,retries,sha256,baud_bps,error';
+  const lines = rows.map((r) => [q(r.path), q(r.status), r.size, r.sec.toFixed(2),
+    r.status === 'OK' && r.sec > 0 ? (r.size / r.sec / 1000).toFixed(2) : '', r.retries, r.sha, baud, q(r.err)].join(','));
+  const fh = await dir.getFileHandle('dump_summary.csv', { create: true });
+  const w = await fh.createWritable();
+  await w.write('﻿' + head + '\n' + lines.join('\n') + '\n');
+  await w.close();
+}
+
+// 「選んだファイルを取り出す」：保存先を選び、速度を上げて1ファイルずつ受け取って保存する
+async function startGet() {
+  const sel = selectedFiles();
+  if (!sel.length) return;
+  const baud = Number($('selBaud').value);
+
+  let top;
+  try {
+    const dir = await pickSaveDir();
+    top = await dir.getDirectoryHandle('sd_' + stamp(), { create: true });
+  } catch (e) {
+    if (e.name === 'AbortError') { log('保存先の選択がキャンセルされました'); return; }
+    alert('保存先フォルダを選べませんでした：' + e.message); return;
+  }
+
+  busy = true; abortFlag = false; refreshButtons();
+  results = []; renderResults();
+  const totalBytes = sel.reduce((s, f) => s + f.size, 0);
+  let doneBytes = 0;
+  const t0 = performance.now();
+  log(`取り出し開始：${sel.length} 件・${totalBytes.toLocaleString()} B、${baud.toLocaleString()} bps、保存先 ${top.name}`);
+  try {
+    if (!(await switchBaud(baud))) log(`${baud} bps に切り替えられなかったため、115200 bps で続けます`);
+    setConn(`接続済み（${link.baud.toLocaleString()} bps）`, 'ok');
+    for (let i = 0; i < sel.length; i++) {
+      if (abortFlag) break;
+      const f = sel[i];
+      const base = doneBytes;
+      showProgress(i, sel.length, f.path, 0, f.size, base, totalBytes, t0);
+      const r = await fetchFile(f, (fileDone) =>
+        showProgress(i, sel.length, f.path, fileDone, f.size, base + fileDone, totalBytes, t0));
+      const row = { path: f.path, size: f.size, status: r.status, sec: r.sec, retries: r.retries, sha: '', err: r.err };
+      if (r.data) {
+        if (r.data.length !== f.size) log(`   ${f.path}：一覧のサイズ ${f.size} B と受け取ったサイズ ${r.data.length} B が違います`);
+        row.size = r.data.length;
+        row.sha = await sha256Hex(r.data);
+        await saveFile(top, f.path, r.data);
+      }
+      results.push(row); renderResults();
+      log(`${f.path}：${r.status}　${fmtBytes(row.size)}　${r.sec.toFixed(1)} s` +
+          (r.status === 'OK' && r.sec > 0 ? `　${(row.size / r.sec / 1000).toFixed(1)} kB/s` : '') +
+          `　やり直し ${r.retries}` + (r.err ? `（${r.err}）` : ''));
+      doneBytes = base + f.size;
+    }
+    // 最後は 115200 に戻しておく（次回接続をすぐ成功させるため）
+    if (link.baud !== DEFAULT_BAUD) await switchBaud(DEFAULT_BAUD);
+    setConn(`接続済み（${link.baud.toLocaleString()} bps）`, 'ok');
+    const nOk = results.filter((r) => r.status === 'OK').length;
+    const sec = (performance.now() - t0) / 1000;
+    $('progressText').textContent = (abortFlag ? '中止しました' : '完了しました') +
+      `（${nOk}/${sel.length} 件、${fmtDuration(sec)}）`;
+    log(`取り出し終了：成功 ${nOk}/${sel.length} 件、全体 ${sec.toFixed(1)} s`);
+  } catch (e) {
+    log('エラーで停止：' + e.message);
+    if (isLost(e)) await markLost(); else setConn('エラー', 'ng');
+    $('progressText').textContent = isLost(e)
+      ? 'USBが切断されて停止しました（それまでに取り出したファイルは保存済み）'
+      : 'エラーで停止しました（ログ参照）';
+  } finally {
+    if (results.length) {
+      try { await writeSummaryCsv(top, results, baud); log(`保存：${top.name}/dump_summary.csv`); }
+      catch (e) { log('結果CSVの保存に失敗：' + e.message); }
+    }
+    busy = false; refreshButtons();
+  }
+}
+
+// ===== 初期化 =====
+(function init() {
+  $('selBaud').innerHTML = ALLOWED_BAUDS.map((b) =>
+    `<option value="${b}" ${b === GET_BAUD_DEFAULT ? 'selected' : ''}>${b.toLocaleString()}</option>`).join('');
+  $('selBaud').addEventListener('change', updateRateHint);
+
+  if (!('serial' in navigator) || !('showDirectoryPicker' in window)) {
+    $('unsupported').classList.remove('hidden');
+    $('btnConnect').disabled = true;
+    return;
+  }
+  idbGet(IDB_KEY_DIR).then((h) => { if (h) { lastDirHandle = h; showLastDir(); } });
+  $('btnConnect').addEventListener('click', connect);
+  $('btnList').addEventListener('click', readList);
+  $('btnGet').addEventListener('click', startGet);
+  $('btnAbort').addEventListener('click', () => { abortFlag = true; log('中止を要求しました'); });
+  $('chkAll').addEventListener('change', () => {
+    document.querySelectorAll('.fileChk').forEach((c) => { c.checked = $('chkAll').checked; });
+    refreshButtons(); updateRateHint();
+  });
+  navigator.serial.addEventListener('disconnect', (ev) => {
+    if (port && ev.target === port) {
+      log('USBが切断されました（OSからデバイスが外れた）');
+      if (!busy) markLost();   // 取り出し中は startGet 側で後始末する
+    }
+  });
+  refreshButtons();
+})();
+</script>
+</body>
+</html>
