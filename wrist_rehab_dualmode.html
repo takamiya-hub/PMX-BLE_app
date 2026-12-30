@@ -108,6 +108,7 @@
             background: white; cursor: pointer;
         }
         span.unit { font-size: 0.8em; color: #888; float: right; margin-top: -25px; margin-right: 10px; position: relative; z-index: 10; }
+        .range-hint { clear: both; font-size: 0.8em; color: #888; margin-top: 4px; }   /* 指定できる範囲と刻み */
 
         /* パワースライダー */
         .power-group { margin-top: 15px; }
@@ -478,36 +479,41 @@
             </div>
         </div>
 
-        <!-- 判定と動き（掌屈・背屈 共通） -->
+        <!-- 判定・他動伸張パラメータ（掌屈・背屈共通）。範囲と刻みの表示は ASSIST_LIM・input の min/max/step と一致させること -->
         <div class="card assist">
-            <h3><span>判定と動き（掌屈・背屈 共通）</span></h3>
+            <h3><span>判定・他動伸張パラメータ（掌屈・背屈共通）</span></h3>
             <div class="input-row">
                 <div class="input-group">
-                    <label>方向を決める角度</label>
+                    <label>随意運動判定閾値</label>
                     <input type="number" id="assistCommit" value="10" min="1" max="30" step="1" oninput="updateFeedback()">
                     <span class="unit">度</span>
+                    <div class="range-hint">1〜30・1刻み</div>
                 </div>
                 <div class="input-group">
-                    <label>停止とみなす速さ</label>
+                    <label>停止判定速度閾値</label>
                     <input type="number" id="assistVStop" value="2" min="0.5" max="10" step="0.1" oninput="updateFeedback()">
                     <span class="unit">度/秒</span>
+                    <div class="range-hint">0.5〜10・0.1刻み</div>
                 </div>
                 <div class="input-group">
-                    <label>停止判定の時間</label>
+                    <label>停止判定時間</label>
                     <input type="number" id="assistTStill" value="2" min="0" max="10" step="0.01" oninput="updateFeedback()">
                     <span class="unit">秒</span>
+                    <div class="range-hint">0〜10・0.01刻み</div>
                 </div>
             </div>
             <div class="input-row" style="margin-top: 12px;">
                 <div class="input-group">
-                    <label>伸張の速さ</label>
+                    <label>他動伸張速度</label>
                     <input type="number" id="assistVPassive" value="10" min="2" max="30" step="1" oninput="updateFeedback()">
                     <span class="unit">度/秒</span>
+                    <div class="range-hint">2〜30・1刻み</div>
                 </div>
                 <div class="input-group">
-                    <label>端での保持時間</label>
+                    <label>伸張端保持時間</label>
                     <input type="number" id="assistTHold" value="1" min="0" max="25.5" step="0.1" oninput="updateFeedback()">
                     <span class="unit">秒</span>
+                    <div class="range-hint">0〜25.5・0.1刻み</div>
                 </div>
                 <div class="input-group"></div>
             </div>
@@ -913,7 +919,7 @@
         }
         function assistStep(now, meas, dtMs) {
             switch (dv.st) {
-                case 0: case 1: {   // 随意運動の検知と方向確定（方向を決める角度を超えて、停止とみなす速さ以下が停止判定の時間続いたら確定）
+                case 0: case 1: {   // 随意運動の検知と方向確定（随意運動判定閾値を超えて、停止判定速度閾値以下が停止判定時間続いたら確定）
                     const disp = dv.pos - dv.rest;
                     const side = disp >= dv.as.commit ? 1 : disp <= -dv.as.commit ? -1 : 0;
                     const stopped = Math.abs(meas) <= dv.as.vStop;
@@ -1145,11 +1151,11 @@
         // アシストの判定と動き：画面の単位での範囲（ファーム PMX_DualMode_SD の ASSIST_* と一致させること）
         //   伸張の速さの下限 2°/s：最大 90° の移動がサーボの移動時間の上限 65535ms に収まるように
         const ASSIST_LIM = {
-            commit:   { min: 1,   max: 30,   name: "方向を決める角度",   unit: "度" },
-            vStop:    { min: 0.5, max: 10,   name: "停止とみなす速さ",   unit: "度/秒" },
-            tStill:   { min: 0,   max: 10,   name: "停止判定の時間",     unit: "秒" },
-            vPassive: { min: 2,   max: 30,   name: "伸張の速さ",         unit: "度/秒" },
-            tHold:    { min: 0,   max: 25.5, name: "端での保持時間",     unit: "秒" },
+            commit:   { min: 1,   max: 30,   name: "随意運動判定閾値", unit: "度" },
+            vStop:    { min: 0.5, max: 10,   name: "停止判定速度閾値", unit: "度/秒" },
+            tStill:   { min: 0,   max: 10,   name: "停止判定時間",     unit: "秒" },
+            vPassive: { min: 2,   max: 30,   name: "他動伸張速度",       unit: "度/秒" },
+            tHold:    { min: 0,   max: 25.5, name: "伸張端保持時間",     unit: "秒" },
         };
 
         let bleDevice = null;
@@ -1505,7 +1511,7 @@
 
                 const ex = readAssistExtra();
                 if (!ex.ok) {
-                    log("判定と動きの値が範囲外です：" + ex.errors.join("、"), "error");
+                    log("判定・他動伸張パラメータが範囲外です：" + ex.errors.join("、"), "error");
                     return;
                 }
 
@@ -2768,7 +2774,7 @@ const EMGAN = (function () {
             if (recording && devUsed) {
                 const last = devParams[devParams.length - 1];
                 if (last && last.mode === 2) last.assist = a;
-                elog(`デバイスの判定と動き：${assistText(a)}`);
+                elog(`デバイスの判定・他動伸張パラメータ：${assistText(a)}`);
             }
             return;
         }
