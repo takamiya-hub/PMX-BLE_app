@@ -590,13 +590,13 @@ async function readList() {
       return;
     }
     const got = [];
-    let dirs = 0, endLine = null;
+    let dirs = 0, hiddenDirs = 0, endLine = null;
     for (;;) {
       const line = await link.readLine(LIST_LINE_TIMEOUT_MS);
       if (line === null) break;
       const s = line.trim();
       if (s.startsWith('LEND,')) { endLine = s; break; }
-      if (s.startsWith('DIR,')) { dirs++; continue; }
+      if (s.startsWith('DIR,')) { if (!isSystemPath(s.slice(4))) dirs++; else hiddenDirs++; continue; }
       if (s.startsWith('FILE,')) {
         // FILE,<パス>,<サイズ>。8.3 形式の名前にはカンマが入らないので、最後のカンマで区切る
         const body = s.slice(5), k = body.lastIndexOf(',');
@@ -606,10 +606,13 @@ async function readList() {
     if (!endLine) log('一覧の終わり（LEND）を受け取れませんでした。途中までを表示します');
     else {
       const [, nf, nd] = endLine.split(',').map(Number);
-      if (nf !== got.length || nd !== dirs) log(`一覧の件数が合いません（受信 ファイル${got.length}・フォルダ${dirs}／デバイス ファイル${nf}・フォルダ${nd}）`);
+      if (nf !== got.length || nd !== dirs + hiddenDirs) log(`一覧の件数が合いません（受信 ファイル${got.length}・フォルダ${dirs + hiddenDirs}／デバイス ファイル${nf}・フォルダ${nd}）`);
     }
-    got.sort((a, b) => a.path.localeCompare(b.path));
-    files = got; dirCount = dirs;
+    // Windows がカードに作るファイル（System Volume Information の中）は一覧に出さない
+    const shown = got.filter((f) => !isSystemPath(f.path));
+    if (shown.length !== got.length) log(`Windows が作ったファイル ${got.length - shown.length} 個は一覧に出しません（System Volume Information）`);
+    shown.sort((a, b) => a.path.localeCompare(b.path));
+    files = shown; dirCount = dirs;
     renderList();
     const total = files.reduce((s, f) => s + f.size, 0);
     $('listInfo').textContent = `ファイル ${files.length}・フォルダ ${dirs}、合計 ${fmtBytes(total)}`;
@@ -627,6 +630,11 @@ async function readList() {
   } finally {
     busy = false; refreshButtons(); updateRateHint();
   }
+}
+
+// Windows がカードに挿されたときに作るフォルダ（IndexerVolumeGuid・WPSettings.dat など）の中か
+function isSystemPath(p) {
+  return /^\/?System Volume Information(\/|$)/i.test(p.trim());
 }
 
 // カードの空き容量を聞く（本番用ファームの F 命令）。{ freeKB, totalKB }、読めなければ null
