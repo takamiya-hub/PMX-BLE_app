@@ -108,7 +108,7 @@
             background: white; cursor: pointer;
         }
         span.unit { font-size: 0.8em; color: #888; float: right; margin-top: -25px; margin-right: 10px; position: relative; z-index: 10; }
-        .range-hint { clear: both; font-size: 0.8em; color: #888; margin-top: 4px; }   /* 指定できる範囲と刻み */
+        .range-hint { font-size: 0.8em; color: #888; margin: -3px 0 6px; }   /* 指定できる範囲と刻み（見出しのすぐ下） */
 
         /* パワースライダー */
         .power-group { margin-top: 15px; }
@@ -485,35 +485,35 @@
             <div class="input-row">
                 <div class="input-group">
                     <label>随意運動判定閾値</label>
+                    <div class="range-hint">範囲 1〜30 度・1 度刻み</div>
                     <input type="number" id="assistCommit" value="10" min="1" max="30" step="1" oninput="updateFeedback()">
                     <span class="unit">度</span>
-                    <div class="range-hint">1〜30・1刻み</div>
                 </div>
                 <div class="input-group">
                     <label>停止判定速度閾値</label>
+                    <div class="range-hint">範囲 0.5〜10 度/秒・0.1 度/秒刻み</div>
                     <input type="number" id="assistVStop" value="2" min="0.5" max="10" step="0.1" oninput="updateFeedback()">
                     <span class="unit">度/秒</span>
-                    <div class="range-hint">0.5〜10・0.1刻み</div>
                 </div>
                 <div class="input-group">
                     <label>停止判定時間</label>
+                    <div class="range-hint">範囲 0〜10 秒・0.01 秒刻み</div>
                     <input type="number" id="assistTStill" value="2" min="0" max="10" step="0.01" oninput="updateFeedback()">
                     <span class="unit">秒</span>
-                    <div class="range-hint">0〜10・0.01刻み</div>
                 </div>
             </div>
             <div class="input-row" style="margin-top: 12px;">
                 <div class="input-group">
                     <label>他動伸張速度</label>
+                    <div class="range-hint">範囲 2〜30 度/秒・1 度/秒刻み</div>
                     <input type="number" id="assistVPassive" value="10" min="2" max="30" step="1" oninput="updateFeedback()">
                     <span class="unit">度/秒</span>
-                    <div class="range-hint">2〜30・1刻み</div>
                 </div>
                 <div class="input-group">
                     <label>伸張端保持時間</label>
+                    <div class="range-hint">範囲 0〜25.5 秒・0.1 秒刻み</div>
                     <input type="number" id="assistTHold" value="1" min="0" max="25.5" step="0.1" oninput="updateFeedback()">
                     <span class="unit">秒</span>
-                    <div class="range-hint">0〜25.5・0.1刻み</div>
                 </div>
                 <div class="input-group"></div>
             </div>
