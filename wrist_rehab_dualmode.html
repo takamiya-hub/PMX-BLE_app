@@ -8,12 +8,16 @@
       ===============================================================
        wrist_rehab_dualmode.html
        「単純反復モード」と「アシストモード」をBLEで切り替える新規WEBアプリ。
-       対応ファーム：firmware/PMX_DualMode_BLE/PMX_DualMode_BLE.ino
+       対応ファーム：firmware/PMX_DualMode_SD/PMX_DualMode_SD.ino（本番用）。旧版 PMX_DualMode_BLE.ino にもつながるが、
+       アシストの判定と動きの 5 つは読まずに固定値で動く
 
        BLEプロトコル（ファームと必ず一致させること）：
          byte[0] = モード： 0x01=単純反復 / 0x02=アシスト / 0x00=停止(IDLE)
            0x01: [palmarPower, dorsalPower, offset, t1, a1abs, t2, a2abs]  計8B
-           0x02: [dorsiEnd(+), palmarEnd(-), palmarPower%, dorsalPower%]   計5B
+           0x02: [dorsiEnd(+), palmarEnd(-), palmarPower%, dorsalPower%,
+                  commit°, vStop(0.1°/s), tStill(u16 LE, ms), vPassive°/s, tHold(0.1s)]   計11B
+                 （判定と動きの 5 つは 2026-12-31 追加。範囲は ASSIST_LIM＝ファームの ASSIST_* と一致させること。
+                   本番用 PMX_DualMode_SD は先頭 5B だけの指令も既定値で受け付ける）
            0x00: なし                                                      計1B
          ※ a1abs/a2abs は中心オフセット基準の絶対角度（掌屈=負, 背屈=正）。
             現行アプリ wrist_rehab.html の7バイト仕様に先頭モードバイトを足したもの。
@@ -288,6 +292,7 @@
             body.emg-view { max-width: 1400px; }
             #simplePanel:not(.hidden), #assistPanel:not(.hidden) { display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px; }
             #simplePanel .card.offset { grid-column: 1 / -1; }
+            #assistPanel .card.assist { grid-column: 1 / -1; }
             #sendBtn, #stopBtn { display: block; max-width: 600px; margin-left: auto; margin-right: auto; }
             .emg-cols { display: grid; grid-template-columns: minmax(360px, 440px) minmax(0, 1fr); gap: 0 20px; align-items: start; }
         }
@@ -473,6 +478,42 @@
             </div>
         </div>
 
+        <!-- 判定と動き（掌屈・背屈 共通） -->
+        <div class="card assist">
+            <h3><span>判定と動き（掌屈・背屈 共通）</span></h3>
+            <div class="input-row">
+                <div class="input-group">
+                    <label>方向を決める角度</label>
+                    <input type="number" id="assistCommit" value="10" min="1" max="30" step="1" oninput="updateFeedback()">
+                    <span class="unit">度</span>
+                </div>
+                <div class="input-group">
+                    <label>停止とみなす速さ</label>
+                    <input type="number" id="assistVStop" value="2" min="0.5" max="10" step="0.1" oninput="updateFeedback()">
+                    <span class="unit">度/秒</span>
+                </div>
+                <div class="input-group">
+                    <label>停止判定の時間</label>
+                    <input type="number" id="assistTStill" value="2" min="0" max="10" step="0.01" oninput="updateFeedback()">
+                    <span class="unit">秒</span>
+                </div>
+            </div>
+            <div class="input-row" style="margin-top: 12px;">
+                <div class="input-group">
+                    <label>伸張の速さ</label>
+                    <input type="number" id="assistVPassive" value="10" min="2" max="30" step="1" oninput="updateFeedback()">
+                    <span class="unit">度/秒</span>
+                </div>
+                <div class="input-group">
+                    <label>端での保持時間</label>
+                    <input type="number" id="assistTHold" value="1" min="0" max="25.5" step="0.1" oninput="updateFeedback()">
+                    <span class="unit">秒</span>
+                </div>
+                <div class="input-group"></div>
+            </div>
+            <div class="feedback warn" id="assistExtraFeedback" hidden></div>
+        </div>
+
     </div><!-- /assistPanel -->
 
     <!-- =============================================================
@@ -646,7 +687,9 @@
         const POS_SCALE = 100, TIME_SCALE = 100, MAX_TORQUE_MNM = 2000, INIT_SPEED = 100, HOLD_MS = 1000;
         const MIN_MOVE_MS = 200, MOVE_BUFFER_MS = 300, LOOP_MS = 20;
         const ANGLE_MIN = -90 * POS_SCALE, ANGLE_MAX = 70 * POS_SCALE;
-        const COMMIT_UNITS = 10 * POS_SCALE, V_STOP = 20, T_STILL_MS = 2000, V_PASSIVE = 100, T_HOLD_MS = 1000;
+        // アシストの判定と動きの既定値（ファームの DEF_*。5B の指令ではこれを使う）と受け付ける範囲（ASSIST_*）
+        const AS_DEF = { commit: 10 * POS_SCALE, vStop: 20, tStill: 2000, vP: 100, tHold: 1000 };
+        const MAX_MOVE_MS = 65535;
         const KT = 1.436;                  // 推定トルク[mNm] ≒ 1.436 × 電流[mA]（トルク校正で実測）
         const DEV_PPM = 300, BT_PPM = 4;   // 時計のずれ
         const T0 = performance.now();
@@ -664,7 +707,7 @@
         const vary = (sd) => Math.exp(sd * gauss());
         const s5 = (u) => (u <= 0 ? 0 : u >= 1 ? 1 : 10 * u ** 3 - 15 * u ** 4 + 6 * u ** 5);   // 5 次多項式の軌跡（FifthPoly）
         const clampPos = (p) => Math.max(ANGLE_MIN, Math.min(ANGLE_MAX, p));
-        const moveMs = (from, to, speed01) => Math.max(MIN_MOVE_MS, speed01 > 0 ? Math.abs(to - from) * 100 / speed01 : MIN_MOVE_MS);   // ファームの computeMoveMs
+        const moveMs = (from, to, speed01) => Math.min(MAX_MOVE_MS, Math.max(MIN_MOVE_MS, speed01 > 0 ? Math.abs(to - from) * 100 / speed01 : MIN_MOVE_MS));   // ファームの computeMoveMs
 
         // 筋電の大きさ [µV]（[屈筋, 伸筋]）
         //  単純反復：8 区間（掌屈 行き・端で保持・戻り・中心で保持、背屈 …）＝ デモの推移のダミーデータ（demoData）の条件 A と同じ基準の値。
@@ -683,7 +726,7 @@
             free: true, patient: null, patientDir: 1,
             cycle: 0,
             sp: { pp: 100, dp: 100, off: 0, rows: [] }, step: 0, phase: 0, phaseStart: 0, phaseTime: 0, target: 0, power: 100,
-            as: { dEnd: 6000, pEnd: -8000, pT: 500, dT: 500 }, st: 0, rest: 0, cand: 0, holdMs: 0, committed: 0, activeT: 500, endAt: 0,
+            as: { dEnd: 6000, pEnd: -8000, pT: 500, dT: 500, ...AS_DEF }, st: 0, rest: 0, cand: 0, holdMs: 0, committed: 0, activeT: 500, endAt: 0,
             lvF: [1, 1],                  // 回ごとの筋電の倍率
             hist: [],                     // 筋電の大きさの履歴 { t（PC の時計）, lv: [屈筋, 伸筋] }
         };
@@ -734,6 +777,13 @@
             }
             v.setUint32(9, now >>> 0, true); v.setUint32(13, dv.sessionStart >>> 0, true); v.setUint16(17, Math.min(65535, dv.cycle), true);
             notify.send(b);
+            if (dv.mode === 2) {   // A：判定と動き（ファームの notifyM と同じく M の直後）
+                const a = new ArrayBuffer(11), w = new DataView(a);
+                w.setUint8(0, 65); w.setUint8(1, dv.as.commit / POS_SCALE); w.setUint8(2, dv.as.vStop);
+                w.setUint16(3, dv.as.tStill, true); w.setUint8(5, dv.as.vP / 10); w.setUint8(6, dv.as.tHold / 100);
+                w.setUint32(7, now >>> 0, true);
+                notify.send(a);
+            }
         }
         function sendE(code, now, mode) {
             const b = new ArrayBuffer(7), v = new DataView(b);
@@ -764,11 +814,17 @@
                 dv.pending = { mode: 1, sp: { pp: Math.min(100, raw[1]), dp: Math.min(100, raw[2]), off: i8(raw[3]), rows } };
                 return;
             }
-            if (raw[0] === 0x02 && len >= 5) {
+            if (raw[0] === 0x02 && (len === 5 || len === 11)) {
                 const dEnd = i8(raw[1]), pEnd = i8(raw[2]);
                 if (dEnd < 0 || dEnd > 70 || pEnd > 0 || pEnd < -90) return;
+                let ex = { ...AS_DEF };
+                if (len === 11) {
+                    const tStill = raw[7] | (raw[8] << 8);
+                    if (raw[5] < 1 || raw[5] > 30 || raw[6] < 5 || raw[6] > 100 || tStill > 10000 || raw[9] < 2 || raw[9] > 30) return;
+                    ex = { commit: raw[5] * POS_SCALE, vStop: raw[6], tStill, vP: raw[9] * 10, tHold: raw[10] * 100 };
+                }
                 dv.pending = { mode: 2, as: { dEnd: dEnd * POS_SCALE, pEnd: pEnd * POS_SCALE,
-                                              pT: Math.max(1, Math.min(100, raw[3]) * MAX_TORQUE_MNM / 100), dT: Math.max(1, Math.min(100, raw[4]) * MAX_TORQUE_MNM / 100) } };
+                                              pT: Math.max(1, Math.min(100, raw[3]) * MAX_TORQUE_MNM / 100), dT: Math.max(1, Math.min(100, raw[4]) * MAX_TORQUE_MNM / 100), ...ex } };
             }
         }
         // 推定トルク [mNm]（掌屈が負）：伸ばすほど大きく、端で強度 × 0.9（掌屈）／0.6（背屈）。戻りはその半分以下
@@ -843,32 +899,32 @@
             dv.patientDir = -dv.patientDir;
             dv.patient = { rest: dv.pos, t0: now, start: now + 1500 + rnd() * 800, dur: 1600 + rnd() * 600, amp: (18 + rnd() * 8) * POS_SCALE, dir: dv.patientDir };
         }
-        function startPassive(now) {   // S2：止まった位置から可動域端まで 10°/s
-            const target = clampPos(dv.committed > 0 ? dv.as.dEnd : dv.as.pEnd), ms = moveMs(dv.pos, target, V_PASSIVE);
+        function startPassive(now) {   // S2：止まった位置から可動域端まで（伸張の速さ）
+            const target = clampPos(dv.committed > 0 ? dv.as.dEnd : dv.as.pEnd), ms = moveMs(dv.pos, target, dv.as.vP);
             dv.activeT = Math.max(1, dv.committed > 0 ? dv.as.dT : dv.as.pT);
             dv.free = false; dv.patient = null;
             dv.motion = { from: dv.pos, to: target, t0: now, dur: ms };
             dv.endAt = now + ms + MOVE_BUFFER_MS; dv.st = 2;
         }
-        function startReturn(now) {    // S4：端から 0° へ 10°/s
-            const ms = moveMs(dv.pos, 0, V_PASSIVE);
+        function startReturn(now) {    // S4：端から 0° へ（伸張の速さ）
+            const ms = moveMs(dv.pos, 0, dv.as.vP);
             dv.motion = { from: dv.pos, to: 0, t0: now, dur: ms };
             dv.endAt = now + ms + MOVE_BUFFER_MS; dv.st = 4;
         }
         function assistStep(now, meas, dtMs) {
             switch (dv.st) {
-                case 0: case 1: {   // 随意運動の検知と方向確定（±10° を超えて 2°/s 以下が 2 秒続いたら確定）
+                case 0: case 1: {   // 随意運動の検知と方向確定（方向を決める角度を超えて、停止とみなす速さ以下が停止判定の時間続いたら確定）
                     const disp = dv.pos - dv.rest;
-                    const side = disp >= COMMIT_UNITS ? 1 : disp <= -COMMIT_UNITS ? -1 : 0;
-                    const stopped = Math.abs(meas) <= V_STOP;
+                    const side = disp >= dv.as.commit ? 1 : disp <= -dv.as.commit ? -1 : 0;
+                    const stopped = Math.abs(meas) <= dv.as.vStop;
                     dv.st = side !== 0 ? 1 : 0;
                     if (side !== 0 && stopped && side === dv.cand) dv.holdMs += dtMs;
                     else if (side !== 0 && stopped) { dv.cand = side; dv.holdMs = dtMs; }
                     else { dv.cand = 0; dv.holdMs = 0; }
-                    if (dv.cand !== 0 && dv.holdMs >= T_STILL_MS) { dv.committed = dv.cand; startPassive(now); }
+                    if (dv.cand !== 0 && dv.holdMs >= dv.as.tStill) { dv.committed = dv.cand; startPassive(now); }
                     break;
                 }
-                case 2: if (now >= dv.endAt) { dv.endAt = now + T_HOLD_MS; dv.st = 3; } break;
+                case 2: if (now >= dv.endAt) { dv.endAt = now + dv.as.tHold; dv.st = 3; } break;
                 case 3: if (now >= dv.endAt) startReturn(now); break;
                 case 4: if (now >= dv.endAt) { dv.cycle++; newCycleFactors(); enterWait(now); } break;
             }
@@ -1086,6 +1142,15 @@
         // サーボモーターの物理的な動作限界（マネージャーアプリで設定した値と合わせること）
         const SERVO_MIN_DEG = -90; // 掌屈方向の上限（これ以上掌屈するとエラー）
         const SERVO_MAX_DEG =  70; // 背屈方向の上限（これ以上背屈するとエラー）
+        // アシストの判定と動き：画面の単位での範囲（ファーム PMX_DualMode_SD の ASSIST_* と一致させること）
+        //   伸張の速さの下限 2°/s：最大 90° の移動がサーボの移動時間の上限 65535ms に収まるように
+        const ASSIST_LIM = {
+            commit:   { min: 1,   max: 30,   name: "方向を決める角度",   unit: "度" },
+            vStop:    { min: 0.5, max: 10,   name: "停止とみなす速さ",   unit: "度/秒" },
+            tStill:   { min: 0,   max: 10,   name: "停止判定の時間",     unit: "秒" },
+            vPassive: { min: 2,   max: 30,   name: "伸張の速さ",         unit: "度/秒" },
+            tHold:    { min: 0,   max: 25.5, name: "端での保持時間",     unit: "秒" },
+        };
 
         let bleDevice = null;
         let bleCharacteristic = null;
@@ -1288,7 +1353,40 @@
                 dorsalFb.className = "feedback warn";
             }
 
-            document.getElementById("sendBtn").disabled = !(bleCharacteristic && palmarOk && dorsiOk);
+            // 判定と動き：範囲外のときだけ知らせる
+            const ex = readAssistExtra();
+            const exFb = document.getElementById("assistExtraFeedback");
+            exFb.hidden = ex.ok;
+            exFb.textContent = ex.ok ? "" : "⚠ " + ex.errors.join("　");
+
+            document.getElementById("sendBtn").disabled = !(bleCharacteristic && palmarOk && dorsiOk && ex.ok);
+        }
+
+        // アシストの判定と動きの 5 つを読み、送る単位に直す（範囲外・未入力は ok=false）
+        //   commit[°] / vStop01[0.1°/s] / tStillMs[ms] / vPassive[°/s] / tHold01[0.1s]
+        function readAssistExtra() {
+            const val = (id) => {
+                const t = document.getElementById(id).value.trim();
+                return t === "" ? NaN : Number(t);
+            };
+            const v = {
+                commit: val("assistCommit"), vStop: val("assistVStop"), tStill: val("assistTStill"),
+                vPassive: val("assistVPassive"), tHold: val("assistTHold"),
+            };
+            // 送る単位に丸めた値で範囲を確かめる（ファームと同じ判定になるように）
+            const q = {
+                commit: Math.round(v.commit), vStop01: Math.round(v.vStop * 10), tStillMs: Math.round(v.tStill * 1000),
+                vPassive: Math.round(v.vPassive), tHold01: Math.round(v.tHold * 10),
+            };
+            const scaled = { commit: [q.commit, 1], vStop: [q.vStop01, 10], tStill: [q.tStillMs, 1000],
+                             vPassive: [q.vPassive, 1], tHold: [q.tHold01, 10] };
+            const errors = [];
+            for (const k of Object.keys(ASSIST_LIM)) {
+                const L = ASSIST_LIM[k], [n, sc] = scaled[k];
+                if (!Number.isFinite(n) || n < Math.round(L.min * sc) || n > Math.round(L.max * sc))
+                    errors.push(`${L.name}は ${L.min}〜${L.max} ${L.unit}`);
+            }
+            return { ok: errors.length === 0, errors, ...q };
         }
 
         // =======================================================
@@ -1389,7 +1487,8 @@
             }
         }
 
-        // ---- アシストモード送信：[0x02, dorsiEnd(+), palmarEnd(-), palmarPower%, dorsalPower%]（5B）----
+        // ---- アシストモード送信：[0x02, dorsiEnd(+), palmarEnd(-), palmarPower%, dorsalPower%,
+        //                          commit°, vStop(0.1°/s), tStill(ms, 下位・上位), vPassive°/s, tHold(0.1s)]（11B）----
         async function sendAssistData() {
             try {
                 const dorsiEnd    =  Math.abs(Number(document.getElementById("dorsiEnd").value)  || 0); // 背屈端（正）
@@ -1404,11 +1503,19 @@
                     return;
                 }
 
-                // 先頭にモードバイト 0x02 を付けた5バイト（掌屈/背屈の強度を個別送信）
-                const dataArray  = [CMD_ASSIST, dorsiEnd, palmarEnd, palmarPower, dorsalPower];
+                const ex = readAssistExtra();
+                if (!ex.ok) {
+                    log("判定と動きの値が範囲外です：" + ex.errors.join("、"), "error");
+                    return;
+                }
+
+                // 先頭にモードバイト 0x02 を付けた11バイト（掌屈/背屈の強度を個別送信＋判定と動きの 5 つ）
+                const dataArray  = [CMD_ASSIST, dorsiEnd, palmarEnd, palmarPower, dorsalPower,
+                                    ex.commit, ex.vStop01, ex.tStillMs & 0xFF, (ex.tStillMs >> 8) & 0xFF, ex.vPassive, ex.tHold01];
                 const dataToSend = new Uint8Array(dataArray);
 
                 log(`[アシスト] 掌屈端 ${formatAbsAngle(palmarEnd)} 強度${palmarPower}%　背屈端 ${formatAbsAngle(dorsiEnd)} 強度${dorsalPower}%`);
+                log(`　判定：±${ex.commit}°・${(ex.vStop01 / 10).toFixed(1)}°/s 以下・${(ex.tStillMs / 1000).toFixed(2)}秒　伸張：${ex.vPassive}°/s・保持${(ex.tHold01 / 10).toFixed(1)}秒`);
 
                 await bleCharacteristic.writeValue(dataToSend);
                 log("送信完了！アシストモードで開始します", "success");
@@ -1607,6 +1714,11 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
             tMs: dv.getUint32(9, true), sessionStartMs: dv.getUint32(13, true), cycle: dv.getUint16(17, true),
         };
         if (type === 'E' && n === 7) return { type, code: dv.getUint8(1), tMs: dv.getUint32(2, true), mode: dv.getUint8(6) };
+        // A：アシストの判定と動き（PMX_DualMode_SD。M の直後に来る）
+        if (type === 'A' && n === 11) return {
+            type, commit_deg: dv.getUint8(1), v_stop_deg_s: dv.getUint8(2) / 10, t_still_s: dv.getUint16(3, true) / 1000,
+            v_passive_deg_s: dv.getUint8(5), t_hold_s: dv.getUint8(6) / 10, tMs: dv.getUint32(7, true),
+        };
         if (type === 'R' && n === 20) return {
             type, ok: dv.getUint8(1), ms: dv.getUint32(2, true), us: dv.getUint32(6, true),
             year: dv.getUint16(10, true), month: dv.getUint8(12), day: dv.getUint8(13), hour: dv.getUint8(14),
@@ -1615,10 +1727,14 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
         return null;
     }
 
+    // A パケット（判定と動き）を文字にする
+    function assistText(a) {
+        return `判定 ±${a.commit_deg}°・${a.v_stop_deg_s.toFixed(1)}°/s 以下・${a.t_still_s.toFixed(2)}秒、伸張 ${a.v_passive_deg_s}°/s・保持${a.t_hold_s.toFixed(1)}秒`;
+    }
     // M パケットの中身を文字にする（モードごと）
     function paramText(m) {
         const deg = (v) => (v < 0 ? `掌屈${-v}°` : v > 0 ? `背屈${v}°` : '0°');
-        if (m.mode === 2) return `アシスト：掌屈端 ${deg(m.a1)} 強度${m.palmarPower}%、背屈端 ${deg(m.a2)} 強度${m.dorsalPower}%`;
+        if (m.mode === 2) return `アシスト：掌屈端 ${deg(m.a1)} 強度${m.palmarPower}%、背屈端 ${deg(m.a2)} 強度${m.dorsalPower}%` + (m.assist ? '、' + assistText(m.assist) : '');
         if (m.mode === 1) return `単純反復：中心 ${deg(m.offsetAngle)}、掌屈 ${(m.t1 / 10).toFixed(1)}秒→${deg(m.a1)} 強度${m.palmarPower}%、背屈 ${(m.t2 / 10).toFixed(1)}秒→${deg(m.a2)} 強度${m.dorsalPower}%`;
         return '停止中';
     }
@@ -1626,7 +1742,15 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
     // meta.json に残す指令値（モードごとに意味の分かる名前で）
     function paramForMeta(m) {
         const base = { pc_ms: +m.pcMs.toFixed(2), t_ms: m.tMs, session_start_ms: m.sessionStartMs, cycle: m.cycle, mode: MODE_KEYS[m.mode] || String(m.mode) };
-        if (m.mode === 2) return { ...base, palmarPower: m.palmarPower, dorsalPower: m.dorsalPower, palmar_end_deg: m.a1, dorsal_end_deg: m.a2 };
+        if (m.mode === 2) {
+            const r = { ...base, palmarPower: m.palmarPower, dorsalPower: m.dorsalPower, palmar_end_deg: m.a1, dorsal_end_deg: m.a2 };
+            if (m.assist) {   // 判定と動き（A パケット。旧版ファームでは無い）
+                const a = m.assist;
+                Object.assign(r, { commit_deg: a.commit_deg, v_stop_deg_s: a.v_stop_deg_s, t_still_s: a.t_still_s,
+                                   v_passive_deg_s: a.v_passive_deg_s, t_hold_s: a.t_hold_s });
+            }
+            return r;
+        }
         if (m.mode === 1) return { ...base, palmarPower: m.palmarPower, dorsalPower: m.dorsalPower, offsetAngle: m.offsetAngle,
                                    t1_s: m.t1 / 10, a1_deg: m.a1, t2_s: m.t2 / 10, a2_deg: m.a2 };
         return base;
@@ -2636,6 +2760,18 @@ const EMGAN = (function () {
         const p = decodeDevPacket(dv);
         if (p && p.type === 'D') { devLastD = p; devLastDAt = arrival; }
         if (p && p.type === 'M') { devLastM = p; devLastMAt = arrival; devAct = p.mode === 0 ? 'idle' : 'run'; }
+        // A（判定と動き）は直前のアシストの M に付ける（記録中なら記録に入れた M にも）
+        if (p && p.type === 'A') {
+            const a = { commit_deg: p.commit_deg, v_stop_deg_s: p.v_stop_deg_s, t_still_s: p.t_still_s,
+                        v_passive_deg_s: p.v_passive_deg_s, t_hold_s: p.t_hold_s };
+            if (devLastM && devLastM.mode === 2) devLastM.assist = a;
+            if (recording && devUsed) {
+                const last = devParams[devParams.length - 1];
+                if (last && last.mode === 2) last.assist = a;
+                elog(`デバイスの判定と動き：${assistText(a)}`);
+            }
+            return;
+        }
         if (p && p.type === 'E') {
             if (p.code === 5) { devAct = 'centering'; devCenterTarget = p.mode; }   // CENTERING（[6]＝これから始めるモード）
             else if (p.code === 3) devAct = 'run';                                  // MODE_START（直後に M が来る）
