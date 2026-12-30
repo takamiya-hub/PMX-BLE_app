@@ -63,7 +63,8 @@
       <li>本番用ファームのときは、接続したときにデバイスの時計を確かめ、無効か PC と 2 秒より大きくずれていれば PC の時刻に合わせる</li>
       <li>「デバイスに接続」→ 一覧から UNO R4 WiFi を選ぶ</li>
       <li>「カードの中身を読む」で一覧を出し、取り出すファイルを選ぶ</li>
-      <li>「選んだファイルを取り出す」で保存先フォルダを選ぶ。その中に <code>sd_日付_時刻</code> フォルダを作り、カードと同じフォルダ構成で保存する</li>
+      <li>「選んだファイルを取り出す」で保存先フォルダを選ぶ。その中に <code>sd_日付_時刻</code> フォルダを作り、カードと同じフォルダ構成で保存する（本番用ファームのときは、日ごとの要約 <code>daily_summary.csv</code> も保存する）</li>
+      <li>本番用ファームのときは、取り出しのあと「取り出せたファイルをカードから消す」で、取り出しに成功したファイルだけをカードから消せる（カードの空きを保つため）</li>
     </ol>
   </div>
 
@@ -119,6 +120,9 @@
         <tbody id="resultBody"><tr><td class="l" colspan="7">まだ結果はありません</td></tr></tbody>
       </table>
     </div>
+    <div class="buttons">
+      <button id="btnDelete" class="danger" disabled>取り出せたファイルをカードから消す</button>
+    </div>
     <p class="hint">同じ内容が保存先の <code>dump_summary.csv</code> にも残ります（SHA-256 は全桁）。カードリーダーで写したファイルと突き合わせるときは、PowerShell の <code>Get-FileHash ファイル名</code> の値と比べてください。</p>
   </div>
 
@@ -145,6 +149,11 @@ const ARDUINO_VID = 0x2341;           // Arduino公式VID（eval/data_logger.py 
 const IDLE_TIMEOUT_MS = 3000;         // 転送中にこの時間データが来なければ「受信途絶」
 const LIST_LINE_TIMEOUT_MS = 6000;    // 一覧の1行を待つ上限（カードがないと初期化に約2秒かかる）
 const MAX_RETRY_SAME_BLOCK = 5;       // 同じブロックでのやり直しがこの回数を超えたら、そのファイルはあきらめる
+const FREE_TIMEOUT_MS = 30000;        // 空き容量（F）の応答待ち（デバイスは FAT を全部読むので数秒かかる）
+const DEL_TIMEOUT_MS = 10000;         // 1 ファイルの消去（DEL）の応答待ち
+const DAILY_TIMEOUT_MS = 3000;        // 日ごとの要約（S）の 1 行の待ち
+// 消してよいファイル（本番用ファームの記録ファイル。ファームの deletablePath と同じ条件）
+const DELETABLE_RE = /^\/(\d{8}|NORTC)\/[^\/]+\.BIN$/;
 
 // ===== 画面要素 =====
 const $ = (id) => document.getElementById(id);
@@ -162,7 +171,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function fmtBytes(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 // 秒数を「◯分◯秒」形式にする
 function fmtDuration(sec) {
@@ -368,6 +378,10 @@ let abortFlag = false;    // 中止ボタンが押された
 let files = [];           // カードの一覧 [{ path, size }]
 let dirCount = 0;
 let results = [];         // 取り出しの結果（表示用）
+let fwName = '';          // 接続したスケッチの名前（本番用ファームだけが消去・要約・空き容量に答える）
+let lastTop = null;       // 直前の取り出しの保存先フォルダ（消去の記録を dump_summary.csv に書き足すため）
+let lastBaud = 0;         // 直前の取り出しの通信速度
+let connSeq = 0;          // 接続の通し番号（取り出した接続と同じ接続のときだけ消せる）
 
 // 接続状態の表示を更新する
 function setConn(text, cls) {
@@ -380,8 +394,13 @@ function refreshButtons() {
   $('btnList').disabled = busy || !port;
   $('btnGet').disabled = busy || !port || !selectedFiles().length;
   $('btnAbort').disabled = !busy;
+  $('btnDelete').disabled = busy || !port || fwName !== FW_MAIN || !deletableResults().length;
   $('chkAll').disabled = busy;
   document.querySelectorAll('.fileChk').forEach((c) => { c.disabled = busy; });
+}
+// カードから消してよい結果：取り出しに成功し（OK）、一覧の大きさと受け取った大きさが同じで、記録ファイルで、まだ消していないもの
+function deletableResults() {
+  return results.filter((r) => r.status === 'OK' && r.sizeMatch && !r.deleted && r.conn === connSeq && DELETABLE_RE.test(r.path));
 }
 // 一覧で選ばれているファイル
 function selectedFiles() {
@@ -492,6 +511,8 @@ async function connect() {
     if (link) await link.close();
     port = await navigator.serial.requestPort({ filters: [{ usbVendorId: ARDUINO_VID }] });
     link = new SerialLink(port);
+    fwName = '';
+    connSeq++;   // つなぎ直したら、前の接続で取り出したファイルは消せないようにする（別の機器のカードかもしれない）
     setConn('確認中…');
     const b = await probe();
     if (b === null) {
@@ -510,6 +531,7 @@ async function connect() {
         await link.close();
         port = null;
       } else {
+        fwName = sk.name;
         // 前回の取り出しが途中で終わり、高速のまま残っていた場合は 115200 に戻す
         if (b !== DEFAULT_BAUD) await switchBaud(DEFAULT_BAUD);
         const clock = (sk.name === FW_MAIN) ? '・' + await syncClock() : '';
@@ -592,12 +614,64 @@ async function readList() {
     const total = files.reduce((s, f) => s + f.size, 0);
     $('listInfo').textContent = `ファイル ${files.length}・フォルダ ${dirs}、合計 ${fmtBytes(total)}`;
     log(`一覧：ファイル ${files.length}・フォルダ ${dirs}、合計 ${total.toLocaleString()} B`);
+    if (fwName === FW_MAIN) {
+      // 空き容量（記録ファイルは 1 本 8MB を確保しているので、一覧の合計〔書いた分〕より多く使っている）
+      $('listInfo').textContent += '、空き容量を確認中…';
+      const fr = await readFree();
+      $('listInfo').textContent = `ファイル ${files.length}・フォルダ ${dirs}、合計 ${fmtBytes(total)}` +
+        (fr ? `、カードの空き ${fmtBytes(fr.freeKB * 1024)}／${fmtBytes(fr.totalKB * 1024)}` : '');
+    }
   } catch (e) {
     log('一覧のエラー：' + e.message);
     if (isLost(e)) await markLost();
   } finally {
     busy = false; refreshButtons(); updateRateHint();
   }
+}
+
+// カードの空き容量を聞く（本番用ファームの F 命令）。{ freeKB, totalKB }、読めなければ null
+async function readFree() {
+  await link.discardFor(50);
+  await link.send('\nF\n');
+  const line = await link.waitLine(['FREE,', 'ERR'], FREE_TIMEOUT_MS);
+  const f = line ? line.split(',') : [];
+  if (f[0] !== 'FREE') { log('空き容量を読めませんでした：' + (line || '応答なし')); return null; }
+  const r = { freeKB: Number(f[1]), totalKB: Number(f[2]) };
+  log(`カードの空き：${r.freeKB.toLocaleString()} kB／全体 ${r.totalKB.toLocaleString()} kB`);
+  return r;
+}
+
+// 日ごとの要約を読む（本番用ファームの S 命令）。行の配列、読めなければ null
+async function readDaily() {
+  await link.discardFor(50);
+  await link.send('\nS\n');
+  const head = await link.waitLine(['DAYS,', 'ERR'], DAILY_TIMEOUT_MS);
+  if (!head || !head.startsWith('DAYS,')) { log('日ごとの要約を読めませんでした：' + (head || '応答なし')); return null; }
+  const n = Number(head.split(',')[1]);
+  const rows = [];
+  for (;;) {
+    const line = await link.readLine(DAILY_TIMEOUT_MS);
+    if (line === null) { log('日ごとの要約の終わり（DEND）を受け取れませんでした'); return null; }
+    const s = line.trim();
+    if (s.startsWith('DEND,')) break;
+    if (!s.startsWith('DAY,')) continue;
+    const f = s.split(',');
+    rows.push({ date: f[1], sessions: +f[2], simpleSec: +f[3], simpleCycles: +f[4], assistSec: +f[5], assistCycles: +f[6] });
+  }
+  if (rows.length !== n) { log(`日ごとの要約の行数が合いません（受信 ${rows.length}／デバイス ${n}）`); return null; }
+  log(`日ごとの要約：${rows.length} 日分`);
+  return rows;
+}
+
+// 日ごとの要約を CSV で保存する（BOM 付き）。日付不明（時計が無効だった日）の行は date を空にする
+async function writeDailyCsv(dir, rows) {
+  const head = 'date,power_on_count,simple_sec,simple_min,simple_cycles,assist_sec,assist_min,assist_cycles';
+  const lines = rows.map((r) => [r.date === '0000-00-00' ? '' : r.date, r.sessions,
+    r.simpleSec, (r.simpleSec / 60).toFixed(1), r.simpleCycles, r.assistSec, (r.assistSec / 60).toFixed(1), r.assistCycles].join(','));
+  const fh = await dir.getFileHandle('daily_summary.csv', { create: true });
+  const w = await fh.createWritable();
+  await w.write('﻿' + head + '\n' + lines.join('\n') + '\n');
+  await w.close();
 }
 
 // 一覧の表を描き直す（はじめはすべて選択）
@@ -750,7 +824,8 @@ function renderResults() {
   tb.innerHTML = results.map((r) => {
     const cls = r.status === 'OK' ? 'ok' : 'ng';
     const rate = r.status === 'OK' && r.sec > 0 ? (r.size / r.sec / 1000).toFixed(1) : '—';
-    return `<tr><td class="l">${esc(r.path)}</td><td class="l ${cls}">${esc(r.status)}</td><td>${fmtBytes(r.size)}</td>` +
+    const st = r.status + (r.deleted ? '・カードから消去済み' : '');
+    return `<tr><td class="l">${esc(r.path)}</td><td class="l ${cls}">${esc(st)}</td><td>${fmtBytes(r.size)}</td>` +
       `<td>${r.sec.toFixed(1)}</td><td>${rate}</td><td>${r.retries}</td><td class="l mono">${r.sha ? r.sha.slice(0, 16) : '—'}</td></tr>`;
   }).join('');
 }
@@ -758,9 +833,10 @@ function renderResults() {
 // 結果一覧を CSV で保存する（Excel で文字化けしないよう BOM 付き）
 async function writeSummaryCsv(dir, rows, baud) {
   const q = (s) => '"' + String(s).replace(/"/g, '""') + '"';
-  const head = 'path,result,size_bytes,seconds,effective_kBps,retries,sha256,baud_bps,error';
+  const head = 'path,result,size_bytes,seconds,effective_kBps,retries,sha256,baud_bps,error,deleted_from_card';
   const lines = rows.map((r) => [q(r.path), q(r.status), r.size, r.sec.toFixed(2),
-    r.status === 'OK' && r.sec > 0 ? (r.size / r.sec / 1000).toFixed(2) : '', r.retries, r.sha, baud, q(r.err)].join(','));
+    r.status === 'OK' && r.sec > 0 ? (r.size / r.sec / 1000).toFixed(2) : '', r.retries, r.sha, baud, q(r.err),
+    r.deleted ? 1 : 0].join(','));
   const fh = await dir.getFileHandle('dump_summary.csv', { create: true });
   const w = await fh.createWritable();
   await w.write('﻿' + head + '\n' + lines.join('\n') + '\n');
@@ -784,11 +860,20 @@ async function startGet() {
 
   busy = true; abortFlag = false; refreshButtons();
   results = []; renderResults();
+  lastTop = top; lastBaud = baud;
   const totalBytes = sel.reduce((s, f) => s + f.size, 0);
   let doneBytes = 0;
   const t0 = performance.now();
   log(`取り出し開始：${sel.length} 件・${totalBytes.toLocaleString()} B、${baud.toLocaleString()} bps、保存先 ${top.name}`);
   try {
+    // 本番用ファーム：日ごとの要約（EEPROM）も残す（115200 bps のうちに読む）
+    if (fwName === FW_MAIN) {
+      const daily = await readDaily();
+      if (daily) {
+        try { await writeDailyCsv(top, daily); log(`保存：${top.name}/daily_summary.csv`); }
+        catch (e) { log('日ごとの要約の保存に失敗：' + e.message); }
+      }
+    }
     if (!(await switchBaud(baud))) log(`${baud} bps に切り替えられなかったため、115200 bps で続けます`);
     setConn(`接続済み（${link.baud.toLocaleString()} bps）`, 'ok');
     for (let i = 0; i < sel.length; i++) {
@@ -798,9 +883,11 @@ async function startGet() {
       showProgress(i, sel.length, f.path, 0, f.size, base, totalBytes, t0);
       const r = await fetchFile(f, (fileDone) =>
         showProgress(i, sel.length, f.path, fileDone, f.size, base + fileDone, totalBytes, t0));
-      const row = { path: f.path, size: f.size, status: r.status, sec: r.sec, retries: r.retries, sha: '', err: r.err };
+      const row = { path: f.path, size: f.size, status: r.status, sec: r.sec, retries: r.retries, sha: '', err: r.err,
+                    sizeMatch: false, deleted: false, conn: connSeq };
       if (r.data) {
         if (r.data.length !== f.size) log(`   ${f.path}：一覧のサイズ ${f.size} B と受け取ったサイズ ${r.data.length} B が違います`);
+        row.sizeMatch = r.data.length === f.size;
         row.size = r.data.length;
         row.sha = await sha256Hex(r.data);
         await saveFile(top, f.path, r.data);
@@ -834,6 +921,40 @@ async function startGet() {
   }
 }
 
+// 「取り出せたファイルをカードから消す」：取り出しに成功して PC に保存できたファイルだけを、1 つずつ消す。
+// 消したあと dump_summary.csv を書き直し（deleted_from_card 列）、一覧と空き容量を読み直す
+async function deleteDumped() {
+  const del = deletableResults();
+  if (!del.length) return;
+  const msg = `取り出しに成功した ${del.length} 件を、デバイスのカードから消します。\n` +
+    `PC の保存先（${lastTop ? lastTop.name : '—'}）には保存済みです。カードから消したものは元に戻せません。\n\n消しますか？`;
+  if (!confirm(msg)) { log('消去を取りやめました'); return; }
+  busy = true; refreshButtons();
+  let nOk = 0;
+  try {
+    if (link.baud !== DEFAULT_BAUD) await switchBaud(DEFAULT_BAUD);
+    await link.discardFor(50);
+    for (const r of del) {
+      await link.send(`\nDEL,${r.path}\n`);
+      const line = await link.waitLine(['DEL,', 'ERR'], DEL_TIMEOUT_MS);
+      if (line === `DEL,OK,${r.path}`) { r.deleted = true; nOk++; log(`消去：${r.path}`); }
+      else { log(`消去できませんでした：${r.path}（${line || '応答なし'}）。残りは消しません`); break; }
+      renderResults();
+    }
+    log(`消去：${nOk}/${del.length} 件`);
+    if (lastTop) {
+      try { await writeSummaryCsv(lastTop, results, lastBaud); log(`更新：${lastTop.name}/dump_summary.csv（消去の記録）`); }
+      catch (e) { log('結果CSVの更新に失敗：' + e.message); }
+    }
+  } catch (e) {
+    log('消去のエラー：' + e.message);
+    if (isLost(e)) await markLost();
+  } finally {
+    busy = false; renderResults(); refreshButtons();
+  }
+  if (port) await readList();   // 一覧と空き容量を読み直す
+}
+
 // ===== 初期化 =====
 (function init() {
   $('selBaud').innerHTML = ALLOWED_BAUDS.map((b) =>
@@ -849,6 +970,7 @@ async function startGet() {
   $('btnConnect').addEventListener('click', connect);
   $('btnList').addEventListener('click', readList);
   $('btnGet').addEventListener('click', startGet);
+  $('btnDelete').addEventListener('click', deleteDumped);
   $('btnAbort').addEventListener('click', () => { abortFlag = true; log('中止を要求しました'); });
   $('chkAll').addEventListener('change', () => {
     document.querySelectorAll('.fileChk').forEach((c) => { c.checked = $('chkAll').checked; });
