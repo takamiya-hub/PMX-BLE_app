@@ -59,7 +59,8 @@
   <div class="card">
     <h2>手順</h2>
     <ol>
-      <li>試験用スケッチ <code>PMX_SdDumpTest.ino</code> を書き込んだ Arduino を USB で PC につなぐ（バッテリーは OFF）。Arduino IDE は閉じておく</li>
+      <li>本番用ファーム <code>PMX_DualMode_SD.ino</code>（または試験用 <code>PMX_SdDumpTest.ino</code>）を書き込んだ Arduino を USB で PC につなぐ（バッテリーは OFF＝サーボは止まった状態）。Arduino IDE は閉じておく</li>
+      <li>本番用ファームのときは、接続したときにデバイスの時計を確かめ、無効か PC と 2 秒より大きくずれていれば PC の時刻に合わせる</li>
       <li>「デバイスに接続」→ 一覧から UNO R4 WiFi を選ぶ</li>
       <li>「カードの中身を読む」で一覧を出し、取り出すファイルを選ぶ</li>
       <li>「選んだファイルを取り出す」で保存先フォルダを選ぶ。その中に <code>sd_日付_時刻</code> フォルダを作り、カードと同じフォルダ構成で保存する</li>
@@ -136,7 +137,10 @@ const ALLOWED_BAUDS = [115200, 230400, 460800, 921600, 1000000, 1500000, 2000000
 const DEFAULT_BAUD = 115200;          // スケッチの起動時・自動復帰時の速度
 const GET_BAUD_DEFAULT = 921600;      // 取り出しの既定（12-10 に 20MB を誤り0で完走した速度）
 const PAYLOAD_BYTES = 512, BLOCK_BYTES = 516;
-const SKETCH_NAME = 'PMX_SdDumpTest'; // I コマンドの応答に入る名前
+const SKETCH_NAMES = ['PMX_DualMode_SD', 'PMX_SdDumpTest'];   // I コマンドの応答に入る名前（本番用・試験用）
+const FW_MAIN = 'PMX_DualMode_SD';    // 本番用ファーム（時計の確認・合わせができる）
+const CLOCK_TOLERANCE_MS = 2000;      // デバイスの時計と PC の差がこれより大きければ合わせる
+const FIRST_PING_WAIT_MS = 1500;      // 115200 bps での最初の応答待ち（本番用ファームは、サーボの確認中に最大約 2 秒遅れて答える）
 const ARDUINO_VID = 0x2341;           // Arduino公式VID（eval/data_logger.py の自動検出と同じ）
 const IDLE_TIMEOUT_MS = 3000;         // 転送中にこの時間データが来なければ「受信途絶」
 const LIST_LINE_TIMEOUT_MS = 6000;    // 一覧の1行を待つ上限（カードがないと初期化に約2秒かかる）
@@ -384,11 +388,11 @@ function selectedFiles() {
   return files.filter((f, i) => { const c = $('f_' + i); return c && c.checked; });
 }
 
-// PONG が返るまで P を送る（tries 回まで）。成功時は応答行、失敗時は null
-async function ping(tries) {
+// PONG が返るまで P を送る（tries 回まで。1 回の待ちは waitMs）。成功時は応答行、失敗時は null
+async function ping(tries, waitMs = 500) {
   for (let i = 0; i < tries; i++) {
     await link.send('\nP\n');
-    const line = await link.waitLine(['PONG'], 500);
+    const line = await link.waitLine(['PONG'], waitMs);
     if (line) return line;
   }
   return null;
@@ -405,23 +409,69 @@ async function probe() {
     }
     await sleep(200);
     await link.discardFor(100);
-    if (await ping(2)) return b;
+    if (b === DEFAULT_BAUD ? await ping(3, FIRST_PING_WAIT_MS) : await ping(2)) return b;
     await link.close();
   }
   return null;
 }
 
-// 書き込まれているスケッチが PMX_SdDumpTest か確かめる。違えば false
+// 書き込まれているスケッチを確かめる。対応するものなら { name, busy }、違えば null
 async function checkSketch() {
+  await link.discardFor(50);   // 遅れて届いた PONG などを捨てる
   await link.send('\nI\n');
   const line = await link.waitLine(['INFO,', 'ERR'], 2000);
   const f = line ? line.split(',') : [];
-  if (f[0] !== 'INFO' || f[1] !== SKETCH_NAME) {
-    log(`別のスケッチが書き込まれているようです（応答：${line || 'なし'}）。${SKETCH_NAME}.ino を書き込んでください`);
-    return false;
+  if (f[0] !== 'INFO' || !SKETCH_NAMES.includes(f[1])) {
+    log(`別のスケッチが書き込まれているようです（応答：${line || 'なし'}）。${SKETCH_NAMES.join('.ino か ')}.ino を書き込んでください`);
+    return null;
   }
-  log(`スケッチ ${SKETCH_NAME} を確認（起動時の SD 初期化：${f[2] === '1' ? '成功' : '失敗'}）`);
-  return true;
+  log(`スケッチ ${f[1]} を確認（SD：${f[2] === '1' ? '使える' : '初期化できていない'}）`);
+  return { name: f[1], busy: f[3] === '1' };
+}
+
+// 日時を「YYYY-MM-DD hh:mm:ss」（PC の地方時）にする
+function fmtLocal(d) {
+  const z = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
+}
+// デバイスの時刻「YYYY-MM-DD hh:mm:ss.cc」を PC の地方時として ms にする。読めなければ NaN
+function parseDevTime(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})\.(\d{2})$/.exec(s || '');
+  if (!m) return NaN;
+  return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7] * 10).getTime();
+}
+
+// 本番用ファームの時計（RTC）を確かめ、無効か PC と CLOCK_TOLERANCE_MS より大きくずれていれば PC の時刻に合わせる。
+// 結果を短い文字列で返す（接続状態の表示に使う）
+async function syncClock() {
+  await link.discardFor(50);
+  const t0 = Date.now();
+  await link.send('\nC\n');
+  const line = await link.waitLine(['CLOCK,'], 2000);
+  const t1 = Date.now();
+  if (!line) { log('デバイスの時計を読めませんでした'); return '時計を読めず'; }
+  const f = line.split(',');
+  const valid = f[1] === '1';
+  const diff = parseDevTime(f[2]) - (t0 + t1) / 2;   // 問い合わせの往復の真ん中の時刻と比べる
+  if (valid && Math.abs(diff) <= CLOCK_TOLERANCE_MS) {
+    log(`デバイスの時計：${f[2]}（PC との差 ${(diff / 1000).toFixed(2)} 秒）→ そのまま`);
+    return '時計 OK';
+  }
+  log(valid && isFinite(diff)
+    ? `デバイスの時計（${f[2]}）が PC と ${(diff / 1000).toFixed(1)} 秒ずれています → PC の時刻に合わせます`
+    : `デバイスの時計が無効です（${f[2] || '—'}）→ PC の時刻に合わせます`);
+  // 次の秒の変わり目に、その秒を送る（デバイスは受け取った時点で 1/100 秒を 0 にする）
+  const target = Math.ceil((Date.now() + 300) / 1000) * 1000;
+  await sleep(Math.max(0, target - Date.now() - 3));   // 送るのにかかる数 ms ぶん早める
+  await link.send(`\nT,${fmtLocal(new Date(target))}\n`);
+  const r = await link.waitLine(['TIME,', 'ERR'], 2000);
+  if (r && r.startsWith('TIME,OK,')) {
+    log(`デバイスの時計を合わせました：${r.slice(8)}`);
+    return '時計を合わせました';
+  }
+  log(r === 'ERR,RTC' ? '時計（RTC）に書き込めませんでした（RTC の配線・電池を確認）'
+                      : `時計を合わせられませんでした（${r || '応答なし'}）`);
+  return '時計を合わせられず';
 }
 
 // USBが切れた後の後始末：ポートを閉じ、「デバイスに接続」からやり直す状態にする
@@ -445,18 +495,27 @@ async function connect() {
     setConn('確認中…');
     const b = await probe();
     if (b === null) {
-      setConn('応答なし（試験用スケッチが書き込まれているか確認）', 'ng');
-      log(`どの通信速度でも PONG が返りませんでした。${SKETCH_NAME}.ino が書き込まれているか確認してください。`);
-      port = null;
-    } else if (!(await checkSketch())) {
-      setConn('別のスケッチ', 'ng');
-      await link.close();
+      setConn('応答なし（スケッチが書き込まれているか確認）', 'ng');
+      log(`どの通信速度でも PONG が返りませんでした。${SKETCH_NAMES.join('.ino か ')}.ino が書き込まれているか確認してください。`);
       port = null;
     } else {
-      // 前回の取り出しが途中で終わり、高速のまま残っていた場合は 115200 に戻す
-      if (b !== DEFAULT_BAUD) await switchBaud(DEFAULT_BAUD);
-      setConn(`接続済み（${link.baud.toLocaleString()} bps）`, 'ok');
-      log('接続しました');
+      const sk = await checkSketch();
+      if (!sk) {
+        setConn('別のスケッチ', 'ng');
+        await link.close();
+        port = null;
+      } else if (sk.busy) {
+        setConn('動作中（サーボの電源を切ってから接続し直してください）', 'ng');
+        log('デバイスが動作中です。サーボの電源（バッテリー）を切ってから、もう一度「デバイスに接続」を押してください');
+        await link.close();
+        port = null;
+      } else {
+        // 前回の取り出しが途中で終わり、高速のまま残っていた場合は 115200 に戻す
+        if (b !== DEFAULT_BAUD) await switchBaud(DEFAULT_BAUD);
+        const clock = (sk.name === FW_MAIN) ? '・' + await syncClock() : '';
+        setConn(`接続済み（${link.baud.toLocaleString()} bps${clock}）`, 'ok');
+        log('接続しました');
+      }
     }
   } catch (e) {
     if (e.name === 'NotFoundError') log('ポートの選択がキャンセルされました');
@@ -502,7 +561,9 @@ async function readList() {
     if (head !== 'LIST') {
       $('listInfo').textContent = head === 'ERR,SD'
         ? 'SD カードを読めません（カードの差し込み・配線を確認）'
-        : `一覧を受け取れませんでした（${head || '応答なし'}）`;
+        : head === 'ERR,BUSY'
+          ? 'デバイスが動作中です（サーボの電源を切ってから接続し直してください）'
+          : `一覧を受け取れませんでした（${head || '応答なし'}）`;
       log('一覧の取得に失敗：' + (head || '応答なし'));
       return;
     }
