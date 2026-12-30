@@ -299,6 +299,9 @@
             #emgSection select, #emgSection input[type="text"] { font-size: 16px; padding: 8px; }
             #emgSection .row-del { min-height: 36px; padding: 0 10px; }
         }
+        /* 電池残量の低下の知らせ */
+        .batt-warn { margin: 10px auto 0; max-width: 560px; padding: 10px 14px; border-radius: 8px;
+                     background: #fdecea; border: 2px solid #d93025; color: #b3261e; font-weight: bold; }
         /* 狭い画面：モード切替を折り返す */
         @media (max-width: 520px) {
             body { padding: 12px; }
@@ -315,6 +318,8 @@
     <div style="text-align: center; margin-bottom: 20px;">
         <button id="connectBtn" onclick="connectToDevice()">デバイスに接続する</button>
         <div style="margin-top:5px;">ステータス: <span id="status" class="status-badge" style="color:red;">未接続</span></div>
+        <!-- 電池残量の低下（デバイスの「状態」で知らされたときだけ出す） -->
+        <div id="battWarn" class="batt-warn" hidden></div>
     </div>
 
     <!-- ===== モード選択 ===== -->
@@ -636,6 +641,7 @@
         const SERVICE_UUID = '0979fbb4-70ed-4dd5-af21-51a7067f25ea';
         const CHAR_UUID    = '02ea9c24-b4b3-42de-88e7-0e418eb8b889';
         const NOTIFY_UUID  = 'd9752475-1c94-488e-a0be-5cb5528b3384';
+        const STATUS_UUID  = '8a3c6f1e-5b2d-4e7a-9c41-2f6d8b0e7a53';   // 状態（PMX_DualMode_SD。電池残量低下）
         // ファームの定数（PMX_DualMode_BLE.ino と同じ値）
         const POS_SCALE = 100, TIME_SCALE = 100, MAX_TORQUE_MNM = 2000, INIT_SPEED = 100, HOLD_MS = 1000;
         const MIN_MOVE_MS = 200, MOVE_BUFFER_MS = 300, LOOP_MS = 20;
@@ -692,6 +698,19 @@
             }
         }
         const notify = new Notify();
+        // 状態（4B：[0] bit0=電池残量低下 [1-2] 電圧 mV）。デモでは 10.32V・残量低下なし。
+        // 表示の確認用に window.__demoSim.status.set(true, 8940) で残量低下を知らせられる
+        class StatusChar extends EventTarget {
+            constructor() { super(); this.uuid = STATUS_UUID; this.bytes = [0, 0x50, 0x28, 0]; this.value = null; }
+            async readValue() { await wait(20); return new DataView(Uint8Array.from(this.bytes).buffer); }
+            async startNotifications() { await wait(20); return this; }
+            set(low, mv) {
+                this.bytes = [low ? 1 : 0, mv & 0xFF, (mv >> 8) & 0xFF, 0];
+                this.value = new DataView(Uint8Array.from(this.bytes).buffer);
+                this.dispatchEvent(new Event('characteristicvaluechanged'));
+            }
+        }
+        const statusChar = new StatusChar();
         const i16 = (x) => Math.max(-32768, Math.min(32767, Math.round(x)));
         function sendD(now) {
             const b = new ArrayBuffer(20), v = new DataView(b);
@@ -921,6 +940,7 @@
             await wait(20);
             if (u === CHAR_UUID) return writeChar;
             if (u === NOTIFY_UUID) return notify;
+            if (u === STATUS_UUID) return statusChar;
             throw new DOMException('見つからない', 'NotFoundError');
         } };
         const device = Object.assign(new EventTarget(), { id: 'demo-device', name: 'Wrist_Rehab_DualMode' });
@@ -1047,13 +1067,16 @@
             btEmit(t);
             if (t - lastFlush >= 60) { lastFlush = t; notify.flush(); }
         }, 10);
-        window.__demoSim = { dv, bt };   // 動作確認用（ページの処理からは使わない）
+        window.__demoSim = { dv, bt, status: statusChar };   // 動作確認用（ページの処理からは使わない）
     })();
     </script>
     <script>
         // BLE 識別子（ファームウェアと必ず一致させること）
         const SERVICE_UUID = "0979fbb4-70ed-4dd5-af21-51a7067f25ea";
         const CHAR_UUID    = "02ea9c24-b4b3-42de-88e7-0e418eb8b889";
+        // 状態（PMX_DualMode_SD の STATUS_UUID。4B：[0] bit0=電池残量低下で停止中 [1-2] 電池電圧 u16[mV] [3] 0）。
+        // 旧版ファーム（PMX_DualMode_BLE）にはないので、なければ何もしない
+        const STATUS_UUID  = "8a3c6f1e-5b2d-4e7a-9c41-2f6d8b0e7a53";
 
         // モードバイト（ファームの CMD_IDLE / CMD_SIMPLE / CMD_ASSIST と一致）
         const CMD_IDLE   = 0x00;
@@ -1066,6 +1089,26 @@
 
         let bleDevice = null;
         let bleCharacteristic = null;
+        let statusChar = null;      // デバイスの「状態」（なければ null）
+        let devLowBatt = false;     // 電池残量低下で停止中か（デバイスの「状態」から）
+
+        // デバイスの「状態」を画面に反映する（接続時に読んだ値と、変わったときの通知）
+        function applyDeviceStatus(dv) {
+            if (!dv || dv.byteLength < 3) return;
+            const low = (dv.getUint8(0) & 0x01) !== 0;
+            const mv  = dv.getUint16(1, true);
+            const box = document.getElementById("battWarn");
+            if (low) {
+                box.textContent = `電池残量が低下したため停止しました${mv ? `（${(mv / 1000).toFixed(2)}V）` : ""}。電源を切って充電してください`;
+                box.hidden = false;
+                if (!devLowBatt) log("電池残量が低下したため、デバイスが停止しました", "error");
+            } else {
+                box.hidden = true;
+                if (devLowBatt) log("電池の電圧が戻りました", "success");
+            }
+            devLowBatt = low;
+        }
+        function onStatusChanged(ev) { applyDeviceStatus(ev.target.value); }
 
         // 最後に選んだ動作モード（"simple" / "assist"）。筋電測定の画面を開いている間もこれを保つ
         let lastMotionMode = "simple";
@@ -1266,6 +1309,15 @@
                 bleCharacteristic = await service.getCharacteristic(CHAR_UUID);
                 // 筋電記録（オプション）に送り返し口を知らせる（失敗しても操作には影響させない）
                 if (window.emgOnDeviceConnected) { try { await window.emgOnDeviceConnected(service, bleDevice); } catch (e) { /* 無視 */ } }
+                // デバイスの「状態」（電池残量低下）を読み、変化の通知を受ける。旧版ファームにはないので、なければ何もしない
+                try {
+                    statusChar = await service.getCharacteristic(STATUS_UUID);
+                    statusChar.addEventListener('characteristicvaluechanged', onStatusChanged);
+                    applyDeviceStatus(await statusChar.readValue());
+                    await statusChar.startNotifications();
+                } catch (e) {
+                    statusChar = null;
+                }
 
                 document.getElementById("status").innerText   = "接続済み";
                 document.getElementById("status").style.color = "green";
@@ -1286,6 +1338,12 @@
         // =======================================================
         async function sendMotionData() {
             if (!bleCharacteristic) return;
+            // 電池残量低下で停止中は、デバイスが動作の指令を受け付けない（停止だけ受け付ける）ので送らない
+            if (devLowBatt) {
+                log("電池残量が低下しているため送信しません。電源を切って充電してください", "error");
+                alert("電池残量が低下しているため、デバイスは動きません。\n電源を切って充電してください。");
+                return;
+            }
             if (currentMode() === "assist") {
                 await sendAssistData();
             } else {
@@ -1392,6 +1450,9 @@
 
             bleDevice         = null;
             bleCharacteristic = null;
+            statusChar        = null;
+            devLowBatt        = false;
+            document.getElementById("battWarn").hidden = true;   // 次に接続したときに読み直す
             if (window.emgOnDeviceDisconnected) window.emgOnDeviceDisconnected();   // 筋電記録（オプション）へ通知
         }
     </script>
@@ -1522,10 +1583,10 @@ function emgMv(adc, bits) { return (adc / (1 << bits) - 0.5) * 3.3 / 1009 * 1000
     const SEQ_RESYNC  = 1000;           // seq の飛びがこれ以上なら取りこぼしではなく再同期とみなす
     const MODE_NAMES  = { 0: '停止', 1: '単純反復', 2: 'アシスト' };
     const MODE_KEYS   = { 0: 'idle', 1: 'simple', 2: 'assist' };
-    const EVENT_NAMES = { 1: 'SESSION', 2: 'HALT', 3: 'MODE_START', 4: 'IDLE', 5: 'CENTERING' };
+    const EVENT_NAMES = { 1: 'SESSION', 2: 'HALT', 3: 'MODE_START', 4: 'IDLE', 5: 'CENTERING', 7: 'LOW_BATTERY' };   // 6（ファイルの続き）は SD だけ
     // フェーズの名前（モードごと）。単純反復は motionPhase、アシストは assistState（S0〜S4）
     const PHASE_NAMES = {
-        1: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路' },
+        1: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路', 4: '更新待ち' },
         2: { 0: '待機', 1: '随意', 2: '伸張', 3: '保持', 4: '復帰' },
     };
 
@@ -1594,7 +1655,7 @@ const EMGAN = (function () {
     };
     const PHASE_NAMES = {
         0: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路', 4: '更新待ち', 5: '初期位置へ' },
-        1: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路' },
+        1: { 0: '往路指令', 1: '往路', 2: '復路指令', 3: '復路', 4: '更新待ち' },
         2: { 0: '待機', 1: '随意', 2: '伸張', 3: '保持', 4: '復帰' },
     };
     // 単純反復の 1 往復の 8 区間（掌屈ステップ → 背屈ステップの順。ファームの往路＝移動＋端点保持、復路＝移動＋中心保持）
@@ -2578,7 +2639,7 @@ const EMGAN = (function () {
         if (p && p.type === 'E') {
             if (p.code === 5) { devAct = 'centering'; devCenterTarget = p.mode; }   // CENTERING（[6]＝これから始めるモード）
             else if (p.code === 3) devAct = 'run';                                  // MODE_START（直後に M が来る）
-            else if (p.code === 4) devAct = 'idle';                                 // IDLE（停止）
+            else if (p.code === 4 || p.code === 7) devAct = 'idle';                 // IDLE（停止）・LOW_BATTERY（電池残量低下で停止）
             else if (p.code === 2) devAct = 'halt';                                 // HALT
             else if (p.code === 1) devAct = devLastM && devLastM.mode ? 'run' : 'idle';   // SESSION（動作中なら続けて CENTERING が来る）
         }
